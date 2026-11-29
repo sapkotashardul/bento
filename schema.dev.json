@@ -1,0 +1,18 @@
+{
+  "version": "development-fixture-v1",
+  "status": "SMOKE TEST ONLY; expand from development item metadata before freezing",
+  "views": {
+    "Food": {
+      "nutrition.low_added_sugar": {"category":"nutrition","description":"low added sugar"},
+      "menu_info.nutrition_labels": {"category":"menu_info","description":"published nutrition labels"},
+      "texture.soft": {"category":"texture","description":"soft texture"},
+      "texture.crunchy": {"category":"texture","description":"crunchy texture"},
+      "price.low": {"category":"price","description":"low price"}
+    },
+    "Electronics": {
+      "durability.water_resistant": {"category":"durability","description":"water resistant"},
+      "mount.bicycle": {"category":"mount","description":"bicycle mount compatible"}
+    }
+  }
+}
+
