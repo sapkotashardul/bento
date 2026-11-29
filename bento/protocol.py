@@ -147,15 +147,23 @@ class GrantAuthority:
 class MessageFrames:
     """Fixed frame-count messages; session key establishment is external."""
 
-    def __init__(self, codec: FrameCodec, frames=20):
+    def __init__(self, codec: FrameCodec, *, frames):
         if type(frames) is not int or frames < 1:
             raise ValueError("message_frames")
         self.codec, self.frames = codec, frames
         self.lock = threading.Lock()
 
+    @property
+    def payload_capacity(self):
+        return self.frames * self.codec.max_payload - 8
+
+    @property
+    def ciphertext_bytes(self):
+        return self.frames * self.codec.frame_bytes
+
     def seal(self, payload: bytes):
         capacity = self.frames * self.codec.max_payload
-        if type(payload) is not bytes or len(payload) + 8 > capacity:
+        if type(payload) is not bytes or len(payload) > self.payload_capacity:
             raise ProtocolError("message_capacity")
         value = (struct.pack(">Q", len(payload)) + payload).ljust(capacity, b"\0")
         with self.lock:
@@ -165,7 +173,7 @@ class MessageFrames:
             )
 
     def open(self, value: bytes):
-        if len(value) != self.frames * self.codec.frame_bytes:
+        if len(value) != self.ciphertext_bytes:
             raise ProtocolError("message_frame_count")
         with self.lock:
             parts = [

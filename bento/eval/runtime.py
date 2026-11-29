@@ -15,6 +15,15 @@ from bento.storage import PathORAMStore
 from bento.views import PrivateViewStore
 
 
+def experiment_layout(users):
+    layout = {}
+    for user in users:
+        layout[(user, "__memory__")] = 64
+        layout[(user, "__lineage__")] = 16
+        layout.update({(user, f"Food:{c}"): 16 for c in CONDITIONS})
+    return layout
+
+
 class SharedRuntime:
     def __init__(self, users, *, path, model, schema, storage_interval=None):
         users = list(users)
@@ -30,11 +39,7 @@ class SharedRuntime:
         self.case_lock = threading.Lock()
         self.started_cases = set()
         self.closed = False
-        layout = {}
-        for user in users:
-            layout[(user, "__memory__")] = 64
-            layout[(user, "__lineage__")] = 16
-            layout.update({(user, f"Food:{c}"): 16 for c in CONDITIONS})
+        layout = experiment_layout(users)
         self.oram = PathORAMStore(path, capacity=sum(layout.values()))
         self.private_store = PrivateViewStore(self.oram, layout)
         self.scheduler = (

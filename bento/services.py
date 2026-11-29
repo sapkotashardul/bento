@@ -5,14 +5,17 @@ from __future__ import annotations
 import hmac
 import json
 import threading
+from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from bento.batching import wire_json
+from bento.ingress import UploadWorker
 from bento.protocol import ProtocolError
 from bento.ranker import extract_candidate_features
+from bento.scheduling import ScheduleError
 
 
 class StrictRequest(BaseModel):
@@ -55,22 +58,42 @@ def identity(authorization, tokens):
     raise HTTPException(401, "authentication required")
 
 
-def create_builder_app(builder, *, device_tokens, ranker_token, frame_sender):
+def create_builder_app(
+    builder, *, device_tokens, ranker_token, frame_sender, upload_sessions=None
+):
     capacities = [
-        len(record["addresses"]) * builder.store.chunk_bytes
+        len(record["addresses"]) * builder.store.chunk_bytes - 8
         for (_, view), record in builder.store.records.items()
         if view == f"{builder.target}:{builder.condition}"
     ]
-    if (
-        not capacities
-        or max(capacities) > frame_sender.frames * frame_sender.codec.max_payload
-    ):
+    if not capacities or max(capacities) > frame_sender.payload_capacity:
         raise ValueError("view_transport_capacity")
+    worker = (
+        UploadWorker(builder, upload_sessions) if upload_sessions is not None else None
+    )
+    if upload_sessions is not None and set(device_tokens.values()) != set(
+        upload_sessions
+    ):
+        raise ValueError("upload_sessions_required_for_devices")
+
+    @asynccontextmanager
+    async def lifespan(app):
+        if worker:
+            worker.start()
+        try:
+            yield
+        finally:
+            if worker:
+                worker.close()
+
     app = FastAPI(
-        title="Bento Builder", docs_url=None, redoc_url=None, openapi_url=None
+        title="Bento Builder",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
     )
 
-    @app.post("/ingest")
     def ingest(
         request: IngestRequest, authorization: str | None = Header(default=None)
     ):
@@ -83,6 +106,40 @@ def create_builder_app(builder, *, device_tokens, ranker_token, frame_sender):
         ):
             raise HTTPException(422, "invalid observation timeline")
         return builder.ingest(user, request.observations, as_of=request.as_of)
+
+    if upload_sessions is None:
+        app.post("/ingest")(ingest)
+    else:
+        # No synchronous plaintext-ingest bypass in padded-upload mode.
+        @app.post("/exchange/{slot}")
+        async def exchange(
+            slot: int,
+            request: Request,
+            authorization: str | None = Header(default=None),
+        ):
+            user = identity(authorization, device_tokens)
+            session = upload_sessions[user]
+            expected = session.mailbox.receiver.ciphertext_bytes
+            content = bytearray()
+            async for chunk in request.stream():
+                if len(content) + len(chunk) > expected:
+                    raise HTTPException(413, "upload size")
+                content.extend(chunk)
+            if len(content) != expected:
+                raise HTTPException(400, "upload size")
+            if not session.lock.acquire(blocking=False):
+                raise HTTPException(409, "exchange in progress")
+            try:
+                if session.failed or worker.failed:
+                    raise ScheduleError("upload_session_failed")
+                session.mailbox.receive_slot(slot, bytes(content))
+                reply = session.mailbox.send_slot(slot)
+                return Response(content=reply, media_type="application/octet-stream")
+            except (ProtocolError, ScheduleError, ValueError):
+                session.failed = True
+                raise HTTPException(400, "upload session unavailable")
+            finally:
+                session.lock.release()
 
     @app.post("/view")
     def view(request: FetchRequest, authorization: str | None = Header(default=None)):

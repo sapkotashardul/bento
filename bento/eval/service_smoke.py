@@ -7,6 +7,7 @@ not a secret-release implementation and does not demonstrate TEE attestation.
 from __future__ import annotations
 
 import json
+import argparse
 import multiprocessing
 from pathlib import Path
 import secrets
@@ -15,40 +16,44 @@ import tempfile
 import time
 from urllib.request import Request, urlopen
 
-from bento.protocol import FrameCodec, GrantAuthority, MessageFrames
+from bento.protocol import GrantAuthority
+from bento.ingress import PacedUploadClient, UploadSession
+from bento.transport import TransportProfile
 
 
-def serve(role, port, builder_port, directory, channel_key, grant_key):
+def serve(
+    role, port, builder_port, directory, channel_key, grant_key, upload_key, ack_key
+):
     import uvicorn
-    from bento.builder import Builder
-    from bento.cascades import CONDITIONS
     from bento.eval.dry_run import FixtureModel
+    from bento.eval.runtime import SharedRuntime
     from bento.ranker import Ranker
     from bento.schema import FeatureSchema
     from bento.services import create_builder_app, create_ranker_app, RemoteViewFetcher
-    from bento.storage import PathORAMStore
-    from bento.views import PrivateViewStore
 
     model = FixtureModel()
     schema = FeatureSchema(Path(__file__).resolve().parents[2] / "schemas/food-v1.json")
-    frames = MessageFrames(FrameCodec(channel_key, b"local-smoke-only"))
+    profile = TransportProfile.load()
+    frames = profile.channel("view", channel_key, "local-smoke-view")
+    runtime = None
     if role == "builder":
-        layout = {
-            ("fixture-user", name): 4
-            for name in ["__memory__", "__lineage__"]
-            + [f"Food:{c}" for c in CONDITIONS]
-        }
-        store = PrivateViewStore(
-            PathORAMStore(Path(directory) / "tree", capacity=32), layout
+        runtime = SharedRuntime(
+            ["fixture-user"],
+            path=Path(directory) / "tree",
+            model=model,
+            schema=schema,
+            storage_interval=0.5,
         )
-        builder = Builder(
-            store, GrantAuthority(key=grant_key), model, schema, clock=lambda: 200
-        )
+        builder = runtime.builder
+        builder.authority = GrantAuthority(key=grant_key)
+        builder.clock = lambda: 200
+        _, mailbox = profile.device_mailboxes(upload_key, ack_key, "local-smoke-device")
         app = create_builder_app(
             builder,
             device_tokens={"fixture-device": "fixture-user"},
             ranker_token="fixture-ranker",
             frame_sender=frames,
+            upload_sessions={"fixture-user": UploadSession("fixture-user", mailbox)},
         )
     else:
         fetch = RemoteViewFetcher(
@@ -59,7 +64,13 @@ def serve(role, port, builder_port, directory, channel_key, grant_key):
             app_tokens={"fixture-app-token": "fixture-app"},
             schema=schema,
         )
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="error", access_log=False)
+    try:
+        uvicorn.run(
+            app, host="127.0.0.1", port=port, log_level="error", access_log=False
+        )
+    finally:
+        if runtime:
+            runtime.close()
 
 
 def port():
@@ -83,8 +94,12 @@ def post(port, route, token, payload):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
     builder_port, ranker_port = port(), port()
     channel_key, grant_key = secrets.token_bytes(32), secrets.token_bytes(32)
+    upload_key, ack_key = secrets.token_bytes(32), secrets.token_bytes(32)
     ctx = multiprocessing.get_context("spawn")
     workers = []
     with tempfile.TemporaryDirectory(prefix="bento-service-fixture-") as directory:
@@ -99,6 +114,8 @@ def main():
                         directory,
                         channel_key,
                         grant_key if role == "builder" else None,
+                        upload_key if role == "builder" else None,
+                        ack_key if role == "builder" else None,
                     ),
                 )
                 worker.start()
@@ -125,12 +142,25 @@ def main():
                 "review_title": "Fixture",
                 "rating": 0,
             }
-            assert post(
-                builder_port,
-                "ingest",
-                "fixture-device",
-                {"user": "fixture-user", "observations": [observation], "as_of": 200},
-            )["view_refreshed"]
+            profile = TransportProfile.load()
+            mailbox, _ = profile.device_mailboxes(
+                upload_key, ack_key, "local-smoke-device"
+            )
+            mailbox.enqueue(
+                "fixture-update", {"observations": [observation], "as_of": 200}
+            )
+            uploader = PacedUploadClient(
+                f"http://127.0.0.1:{builder_port}", "fixture-device", mailbox
+            )
+            try:
+                uploader.run(slots=20, interval_seconds=0.5)
+                assert mailbox.take() == ("fixture-update", {"status": "committed"})
+                assert mailbox.take() is None
+                assert {
+                    (r["upload_bytes"], r["reply_bytes"]) for r in uploader.trace
+                } == {(16384, 4096)}
+            finally:
+                uploader.close()
             grant = GrantAuthority(key=grant_key).issue(
                 "fixture-user", "fixture-app", "Food"
             )
@@ -154,14 +184,22 @@ def main():
                 },
             )
             assert result == {"ids": ["0", "1", "2", "3", "4"]}
+            report = {
+                "mode": "scripted_local_processes_not_TEE_or_quality_evidence",
+                "separate_processes": len({p.pid for p in workers}) == 2,
+                "response": result,
+                "transport_profile_sha256": profile.digest,
+                "upload_schedule": uploader.trace,
+                "view_response_bytes": profile.capacity("view")["ciphertext_bytes"],
+                "storage_interval_seconds": 0.5,
+                "scope": "Fixed application payload sizes and paced client requests. HTTP/TLS overhead, server response timing, GPU activity, and anonymity are not covered. Fixture keys bypass attestation only in this local smoke test.",
+            }
+            if args.out:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                with args.out.open("x") as stream:
+                    stream.write(json.dumps(report, indent=2) + "\n")
             print(
-                json.dumps(
-                    {
-                        "mode": "scripted_local_processes_not_TEE_or_quality_evidence",
-                        "separate_processes": len({p.pid for p in workers}) == 2,
-                        "response": result,
-                    }
-                )
+                json.dumps({k: v for k, v in report.items() if k != "upload_schedule"})
             )
         finally:
             for worker in workers:

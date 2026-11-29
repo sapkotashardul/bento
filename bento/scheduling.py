@@ -202,17 +202,19 @@ class PaddedMailbox:
         self.outgoing, self.incoming = Queue(queue_capacity), Queue(queue_capacity)
         self.last_send_slot = self.last_receive_slot = -1
 
-    def enqueue(self, message_id, body):
+    @staticmethod
+    def encode_message(message_id, body):
         if (
             type(message_id) is not str
             or not 0 < len(message_id) <= 80
             or type(body) is not dict
         ):
             raise ValueError("mailbox_message")
-        message = wire_json(
-            {"type": "message", "id": message_id, "body": body}
-        ).encode()
-        if len(message) + 8 > self.sender.frames * self.sender.codec.max_payload:
+        return wire_json({"type": "message", "id": message_id, "body": body}).encode()
+
+    def enqueue(self, message_id, body):
+        message = self.encode_message(message_id, body)
+        if len(message) > self.sender.payload_capacity:
             raise ValueError("mailbox_message_capacity")
         try:
             self.outgoing.put_nowait(message)

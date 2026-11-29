@@ -117,7 +117,10 @@ def run_case(
                 retrieval_seconds = time.monotonic() - start
                 result["view_storage"][condition] = {
                     "serialized_bytes": len(wire_json(context).encode()),
-                    "reserved_view_bytes": 16 * store.chunk_bytes,
+                    "reserved_view_bytes": len(
+                        store.records[(user, f"Food:{condition}")]["addresses"]
+                    )
+                    * store.chunk_bytes,
                     "read_accesses": store.read_budget,
                 }
                 ranked = ranker.rank_context(
@@ -166,6 +169,15 @@ def run_case(
             for record in model.records[offset:]
         ]
         result["seconds"]["total"] = time.monotonic() - started
+        if user in builder.memory:
+            record = store.records[(user, "__memory__")]
+            result["memory_storage"] = {
+                "serialized_bytes": len(
+                    wire_json(builder.memory[user].snapshot()).encode()
+                ),
+                "json_capacity_bytes": len(record["addresses"]) * store.chunk_bytes - 8,
+                "model_mode": model_mode,
+            }
         try:
             after_storage = runtime.snapshot()
             result["storage"] = {

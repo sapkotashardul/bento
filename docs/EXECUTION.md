@@ -65,9 +65,21 @@ The new five-user fixture run is `results/dry-run-shared-scheduled-v1/report.jso
 
 The current suite passes 43 tests, including shared-user isolation, independent keys, equal real/idle access counts, padded validation failures, scheduler shutdown/overrun behavior, and equal-size real/dummy/reply mailboxes. Static checks pass. Comparing trace sizes and declared slot schedules does not prove indistinguishable internal disk timing or GPU execution.
 
-`PaddedMailbox` queues encrypted fixed-size messages in both directions; receiving a message does not itself invoke inference or storage. The actual paced HTTP adapter and authenticated session lifecycle are still pending. Existing synchronous HTTP service routes are not a traffic-padded deployment. A capacity audit of the five users' 11 batch envelopes found a maximum of 5,673 bytes, within the current 81,072-byte payload allowance (80 KiB ciphertext per direction). Report: `results/pilot-v1/transport-capacity.json`. This checks message capacity, not a working network schedule.
+At the initial shared-store milestone, `PaddedMailbox` had only component tests. The preliminary five-user capacity audit (`results/pilot-v1/transport-capacity.json`) used an 80 KiB default in both directions and omitted the final upload body's `as_of` field. The integrated development audit below supersedes that sizing decision.
 
 All result files and per-case directories above are controller-side experiment artifacts, not a proposed untrusted-host logging format. The external store has a single shared file; source observations, mapping tables, keys, and private evaluation labels must not be written into cloud host logs. IP/session identity, CPU/GPU activity, intra-slot timing and inference from returned rankings remain outside these tests' guarantees.
+
+## Explicit channel sizing and local HTTP integration
+
+The current profile is `config/transport-v1.json`: 4 KiB frames; four upload frames (16 KiB), one acknowledgement frame (4 KiB), and seventeen view frames (68 KiB). Its semantic SHA-256 is `4da8c19cfbe7ed46e7c5d7b209fedd38444f23e7d2f7b93607d73b4deafe34b9`. Session encryption binds that digest, direction and session ID. These are fixed application bodies, not complete on-wire packet sizes.
+
+`results/transport-v1/development-capacity.json` audits all ten development users and 25 batches using the exact envelope and maximum message-ID length. Median/p95/maximum upload bytes are 3,364/5,768/11,173; all fit with at least 5,035 bytes remaining. The current view allocation allows 65,080 JSON bytes, within the 68,910-byte view-channel capacity. No held-out users, labels, model outputs or paid calls were used to select these limits. Storage allocations and model batching remain unchanged.
+
+The HTTP `/exchange/{slot}` adapter queues uploads and emits padded acknowledgements/dummies independently of model completion. It binds identity to a pre-established session, rejects uploaded identity fields and duplicate message IDs, and disables legacy `/ingest` when enabled. The shared worker refreshes views for each accepted upload. Offline evaluation currently constructs final views only after the complete history: reconcile that difference and recompute model-call bounds before a remote pilot rather than applying the earlier 97-call bound to the streaming service.
+
+`results/transport-v1/local-padded-service-smoke.json` records a successful two-process localhost test: 20 exchanges at 0.5-second intervals, each 16 KiB up / 4 KiB down, with an independent 0.5-second Builder storage clock, then authorized encrypted view retrieval and ID-only ranking. Models and keys were fixtures, with no attestation. Full verification now passes 50 tests, covering overflow, session/profile authentication, asynchronous replies, identity binding, duplicate messages, queue failure isolation and clock overruns. See [TRANSPORT.md](TRANSPORT.md) for reproducible commands and limitations.
+
+The adapter does not pad server reply timing to a fixed offset. Ranker/view request timing remains visible, and reconnect/resumption plus attested session provisioning are pending. This is local transport verification, not a claim of end-to-end anonymity or a cloud deployment.
 
 ## Evaluation definition
 
@@ -94,7 +106,7 @@ Cloud price quotes, account/project identifiers, budget allocation and absolute 
 
 ## Remaining execution gates
 
-1. Finish the deployment harness: connect paced request/reply mailboxes to the separate service interfaces and shared storage clock; test queue bounds, disconnects, overflow and fixed session cadence locally. Pin/build the inference image and model revision; connect the frozen-data runner across separate Builder and Ranker processes; keep evaluator labels on the controller.
+1. Finish the deployment harness: the local padded upload/service/storage integration passes; add production session establishment and lifecycle handling. Pin/build the inference image and model revision; connect the frozen-data runner across separate Builder and Ranker processes, preserve its final-refresh policy or recompute streaming call costs, and keep evaluator labels on the controller.
 2. Wire attested session establishment and key release. `bento/attestation.py` verifies signed claims and binds an ephemeral channel key; local signed-fixture tests are not evidence of successful hardware attestation.
 3. Login and read-only quota/region checks passed; quota does not reserve capacity. Build the dedicated identity/network plan, absolute shutdown deadline and independently tested cleanup commands. The required Confidential Computing API is not enabled and has been left unchanged. Docker's local daemon was not running at the last check.
 4. Produce the final dated two-GPU cost envelope, image digest and exact commands for review, including continuous dummy I/O and queueing delay. Do not enable APIs, provision resources, or call paid inference before explicit approval of that review.

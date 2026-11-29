@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "frame_bytes": 4096,
+  "upload_frames": 4,
+  "ack_frames": 1,
+  "view_frames": 17
+}

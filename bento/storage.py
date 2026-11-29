@@ -14,6 +14,7 @@ import threading
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+DEFAULT_PAYLOAD_BYTES = 4096
 
 class IntegrityError(Exception):
     """Raised when disk contents fail authentication or structural checks."""
@@ -83,7 +84,7 @@ class PathORAMStore:
         self,
         path,
         capacity: int = 64,
-        payload_bytes: int = 4096,
+        payload_bytes: int = DEFAULT_PAYLOAD_BYTES,
         bucket_slots: int = 5,
         stash_limit: int = 128,
     ):
