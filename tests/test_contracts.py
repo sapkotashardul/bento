@@ -8,8 +8,16 @@ import pytest
 
 from bento.eval.audit_amazon import positive_before_source_cutoff
 from bento.eval.metrics import paired_bootstrap, ranking_metrics
-from bento.eval.pilot_plan import REQUIRED_PINS, REQUIRED_READINESS_CHECKS, artifact_sha256, summarize
-from bento.eval.prepare_candidates import _resolve_duckdb_categories, load_excluded_users
+from bento.eval.pilot_plan import (
+    REQUIRED_PINS,
+    REQUIRED_READINESS_CHECKS,
+    artifact_sha256,
+    summarize,
+)
+from bento.eval.prepare_candidates import (
+    _resolve_duckdb_categories,
+    load_excluded_users,
+)
 from bento.eval.validate_data import validate
 from bento.protocol import FrameCodec, GrantAuthority, ProtocolError
 from bento.schema import FeatureSchema
@@ -86,9 +94,9 @@ def test_enum_rejects_extra_text_and_unknown_features():
 def test_metrics_and_user_pairing():
     relevance = {"a": 1, "b": 0, "c": 0, "d": 0, "e": 0, "f": 0}
     assert ranking_metrics(list(relevance), relevance)["ndcg_at_5"] == 1
-    assert ranking_metrics(["b", "a", "c", "d", "e", "f"], relevance)["ndcg_at_5"] == pytest.approx(
-        1 / math.log2(3)
-    )
+    assert ranking_metrics(["b", "a", "c", "d", "e", "f"], relevance)[
+        "ndcg_at_5"
+    ] == pytest.approx(1 / math.log2(3))
     assert ranking_metrics(["b", "c", "d", "e", "f", "a"], relevance)["ndcg_at_5"] == 0
     assert paired_bootstrap({"u": 1}, {"u": 0}, draws=100)["ci95"] == [1, 1]
     with pytest.raises(ValueError):
@@ -103,9 +111,9 @@ def test_cutoff_excludes_ties_and_future_observations():
 
 
 def _make_pilot_config(tmp_path: Path) -> dict:
-    (tmp_path / "schema.json").write_text('{}')
+    (tmp_path / "schema.json").write_text("{}")
     (tmp_path / "prompts").mkdir(exist_ok=True)
-    (tmp_path / "prompts/prompt.txt").write_text('test prompt')
+    (tmp_path / "prompts/prompt.txt").write_text("test prompt")
     input_path = tmp_path / "inputs.json"
     payload = {"cases": [{"case_id": f"c{i}", "split": "dev"} for i in range(5)]}
     input_bytes = json.dumps(payload).encode()
@@ -155,8 +163,13 @@ def test_pilot_plan_requires_strict_boolean_readiness(tmp_path: Path):
 
     # String "false", string "true", and integer 1 are not boolean True.
     for bad_value in ("false", "true", 1, None, []):
-        bad_readiness = {**base["prelaunch_readiness"], REQUIRED_READINESS_CHECKS[0]: bad_value}
-        res_bad = summarize({**base, "prelaunch_readiness": bad_readiness}, root=tmp_path)
+        bad_readiness = {
+            **base["prelaunch_readiness"],
+            REQUIRED_READINESS_CHECKS[0]: bad_value,
+        }
+        res_bad = summarize(
+            {**base, "prelaunch_readiness": bad_readiness}, root=tmp_path
+        )
         assert res_bad["launch_ready"] is False
         assert REQUIRED_READINESS_CHECKS[0] in res_bad["unresolved"]
 
@@ -167,7 +180,9 @@ def test_pilot_plan_requires_strict_boolean_readiness(tmp_path: Path):
 
     # Extra unapproved readiness key must also block launch.
     extra_readiness = {**base["prelaunch_readiness"], "custom_gate": "false"}
-    res_extra = summarize({**base, "prelaunch_readiness": extra_readiness}, root=tmp_path)
+    res_extra = summarize(
+        {**base, "prelaunch_readiness": extra_readiness}, root=tmp_path
+    )
     assert res_extra["launch_ready"] is False
     assert "custom_gate" in res_extra["unresolved"]
 
@@ -181,6 +196,20 @@ def test_pilot_plan_requires_strict_boolean_readiness(tmp_path: Path):
     res_status = summarize({**base, "status": "planning"}, root=tmp_path)
     assert res_status["launch_ready"] is False
     assert "launch_status_not_ready" in res_status["unresolved"]
+
+
+def test_pilot_uses_case_specific_batched_call_limits(tmp_path):
+    config = _make_pilot_config(tmp_path)
+    config["max_calls_by_case"] = {
+        f"c{i}": n for i, n in enumerate([19, 19, 21, 19, 19])
+    }
+    assert summarize(config, root=tmp_path)["logical_call_cap"] == 97
+    config["max_calls_by_case"]["c0"] = -1
+    with pytest.raises(ValueError, match="invalid_numeric"):
+        summarize(config, root=tmp_path)
+    del config["max_calls_by_case"]["c0"]
+    with pytest.raises(ValueError, match="case_mismatch"):
+        summarize(config, root=tmp_path)
 
 
 def _write_synthetic_dataset(
@@ -200,7 +229,11 @@ def _write_synthetic_dataset(
 
     cutoff = 10_000
     candidates = [
-        {"id": f"g{i:02d}", "title": f"Item {i}", "description": f"Description for item {i}"}
+        {
+            "id": f"g{i:02d}",
+            "title": f"Item {i}",
+            "description": f"Description for item {i}",
+        }
         for i in range(20)
     ]
     parents = [f"B00000{i:04d}" for i in range(20)]
@@ -294,7 +327,9 @@ def _write_synthetic_dataset(
                 "min_substantive": min_substantive,
                 "max_observations": max_observations,
                 "allow_short_observations": allow_short,
-                "model_input_sha256": hashlib.sha256(model_path.read_bytes()).hexdigest(),
+                "model_input_sha256": hashlib.sha256(
+                    model_path.read_bytes()
+                ).hexdigest(),
             }
         )
     )
@@ -355,7 +390,9 @@ def test_prepare_candidates_duckdb_config_and_exclusions(tmp_path: Path):
     audit_dir.mkdir()
     duckdb_path = audit_dir / "audit.duckdb"
     (audit_dir / "config.json").write_text(
-        json.dumps({"source": "Health_and_Household", "target": "Grocery_and_Gourmet_Food"})
+        json.dumps(
+            {"source": "Health_and_Household", "target": "Grocery_and_Gourmet_Food"}
+        )
     )
     assert _resolve_duckdb_categories(duckdb_path, None, None) == (
         "Health_and_Household",

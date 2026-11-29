@@ -1,4 +1,5 @@
 """Authenticated fixed-size framing and HMAC capability grants."""
+
 from __future__ import annotations
 
 import base64
@@ -23,7 +24,7 @@ class FrameCodec:
     Use separate keys per direction and fresh keys/counters for each session.
     """
 
-    header = struct.Struct(">BQ")   # (version, sequence_number)
+    header = struct.Struct(">BQ")  # (version, sequence_number)
     content = struct.Struct(">BI")  # (is_dummy, payload_length)
 
     def __init__(self, key: bytes, context: bytes, frame_bytes: int = 4096):
@@ -38,13 +39,19 @@ class FrameCodec:
         self.lock = threading.Lock()
 
     def seal(self, payload: bytes = b"", dummy: bool = False) -> bytes:
-        if type(payload) is not bytes or len(payload) > self.max_payload or (dummy and payload):
+        if (
+            type(payload) is not bytes
+            or len(payload) > self.max_payload
+            or (dummy and payload)
+        ):
             raise ProtocolError("payload_size")
         with self.lock:
             hdr = self.header.pack(1, self.sent)
             self.sent += 1
             nonce = secrets.token_bytes(12)
-            plain = self.content.pack(int(dummy), len(payload)) + payload.ljust(self.max_payload, b"\0")
+            plain = self.content.pack(int(dummy), len(payload)) + payload.ljust(
+                self.max_payload, b"\0"
+            )
             return hdr + nonce + self.aead.encrypt(nonce, plain, self.context + hdr)
 
     def open(self, frame: bytes) -> bytes | None:
@@ -65,7 +72,9 @@ class FrameCodec:
             if dummy not in (0, 1) or size > self.max_payload or (dummy and size):
                 raise ProtocolError("frame_format")
             self.received = sequence
-            return None if dummy else plain[self.content.size : self.content.size + size]
+            return (
+                None if dummy else plain[self.content.size : self.content.size + size]
+            )
 
 
 def _b64_encode(value: bytes) -> str:
@@ -86,7 +95,10 @@ class GrantAuthority:
         self.revoked: set[str] = set()
 
     def issue(self, user: str, app: str, view: str, ttl: int = 3600) -> str:
-        if not all(type(x) is str and x for x in (user, app, view)) or not 0 < ttl <= 86400:
+        if (
+            not all(type(x) is str and x for x in (user, app, view))
+            or not 0 < ttl <= 86400
+        ):
             raise ValueError("grant_fields")
         claim = {
             "v": 1,
@@ -134,31 +146,36 @@ class GrantAuthority:
 
 class MessageFrames:
     """Fixed frame-count messages; session key establishment is external."""
-    def __init__(self, codec: FrameCodec, frames=16):
+
+    def __init__(self, codec: FrameCodec, frames=20):
         if type(frames) is not int or frames < 1:
-            raise ValueError('message_frames')
+            raise ValueError("message_frames")
         self.codec, self.frames = codec, frames
         self.lock = threading.Lock()
 
     def seal(self, payload: bytes):
-        capacity = self.frames*self.codec.max_payload
-        if type(payload) is not bytes or len(payload)+8 > capacity:
-            raise ProtocolError('message_capacity')
-        value = (struct.pack('>Q',len(payload))+payload).ljust(capacity,b'\0')
+        capacity = self.frames * self.codec.max_payload
+        if type(payload) is not bytes or len(payload) + 8 > capacity:
+            raise ProtocolError("message_capacity")
+        value = (struct.pack(">Q", len(payload)) + payload).ljust(capacity, b"\0")
         with self.lock:
-            return b''.join(self.codec.seal(value[i:i+self.codec.max_payload])
-                            for i in range(0,capacity,self.codec.max_payload))
+            return b"".join(
+                self.codec.seal(value[i : i + self.codec.max_payload])
+                for i in range(0, capacity, self.codec.max_payload)
+            )
 
     def open(self, value: bytes):
-        if len(value) != self.frames*self.codec.frame_bytes:
-            raise ProtocolError('message_frame_count')
+        if len(value) != self.frames * self.codec.frame_bytes:
+            raise ProtocolError("message_frame_count")
         with self.lock:
-            parts = [self.codec.open(value[i:i+self.codec.frame_bytes])
-                     for i in range(0,len(value),self.codec.frame_bytes)]
+            parts = [
+                self.codec.open(value[i : i + self.codec.frame_bytes])
+                for i in range(0, len(value), self.codec.frame_bytes)
+            ]
             if any(p is None for p in parts):
-                raise ProtocolError('message_dummy')
-            plain = b''.join(parts)
-            size = struct.unpack_from('>Q',plain)[0]
-            if size > len(plain)-8:
-                raise ProtocolError('message_length')
-            return plain[8:8+size]
+                raise ProtocolError("message_dummy")
+            plain = b"".join(parts)
+            size = struct.unpack_from(">Q", plain)[0]
+            if size > len(plain) - 8:
+                raise ProtocolError("message_length")
+            return plain[8 : 8 + size]

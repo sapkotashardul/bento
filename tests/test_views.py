@@ -33,3 +33,19 @@ def test_view_store_padding_recovery_and_cross_view_binding(tmp_path):
         store.read("u", "Health")
     oram.close()
     restored.oram.close()
+
+
+def test_write_budget_is_fixed_per_user_not_total_users(tmp_path):
+    oram = PathORAMStore(tmp_path / "tree", capacity=8, payload_bytes=256)
+    store = PrivateViewStore(
+        oram, {("a", "Food"): 2, ("a", "Health"): 2, ("b", "Food"): 1}
+    )
+    for user in ("a", "b"):
+        start = oram.accesses
+        store.write_many({(user, "Food"): {"text": "soup"}})
+        assert oram.accesses - start == 4
+    start = oram.accesses
+    with pytest.raises(ValueError, match="one_user_per_view_update"):
+        store.write_many({("a", "Food"): {}, ("b", "Food"): {}})
+    assert oram.accesses == start
+    oram.close()

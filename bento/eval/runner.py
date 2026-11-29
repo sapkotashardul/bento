@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import mean
 import time
 
-from bento.batching import chronological_batches
+from bento.batching import chronological_batches, wire_json
 from bento.builder import Builder
 from bento.cascades import CONDITIONS
 from bento.eval.metrics import paired_bootstrap, ranking_metrics
@@ -79,6 +79,15 @@ def run_case(
         "errors": [],
     }
     started = time.monotonic()
+    clients = {}
+    for role, model in (
+        ("builder", builder_model),
+        ("ranker", ranker_model),
+        ("attacker", attacker_model),
+    ):
+        if model is not None and hasattr(model, "records") and id(model) not in clients:
+            clients[id(model)] = (role, model, len(model.records))
+    result["view_storage"] = {}
     try:
         for batch in batches:
             builder.ingest("subject", batch, refresh=False)
@@ -96,6 +105,11 @@ def run_case(
             try:
                 context = builder.experiment_view("subject", condition)
                 retrieval_seconds = time.monotonic() - start
+                result["view_storage"][condition] = {
+                    "serialized_bytes": len(wire_json(context).encode()),
+                    "reserved_view_bytes": 16 * store.chunk_bytes,
+                    "read_accesses": store.read_budget,
+                }
                 ranked = ranker.rank_context(
                     context, case["candidates"], case["task"], case["top_k"], features
                 )
@@ -136,6 +150,11 @@ def run_case(
                 condition, {"ok": False, "error": "case_failed"}
             )
     finally:
+        result["inference_attempts"] = [
+            {"client_role": role, **record}
+            for role, model, offset in clients.values()
+            for record in model.records[offset:]
+        ]
         result["seconds"]["total"] = time.monotonic() - started
         result["storage"] = {
             "logical_accesses": oram.accesses,
@@ -144,6 +163,7 @@ def run_case(
             "write_budget": store.write_budget,
             "read_budget": store.read_budget,
             "max_stash": oram.max_stash,
+            "scope": "Joint four-condition harness, not per-condition production storage. View occupancy is reported separately; fixed capacities intentionally equalize allocated view storage.",
         }
         oram.close()
     (directory / "result.json").write_text(json.dumps(result, indent=2) + "\n")
@@ -210,7 +230,7 @@ def score(results, labels, *, allow_fixtures=False):
             ("full_gum", "no_cascade"),
         ]
     }
-    return {
+    report = {
         "conditions": aggregates,
         "failures": dict(failures),
         "contrasts": contrasts,
@@ -220,3 +240,73 @@ def score(results, labels, *, allow_fixtures=False):
         "per_case": dict(metrics),
         "privacy_scoring": "Attack outputs require separate held-out or human semantic scoring; no failed guess certifies privacy.",
     }
+    subgroups = defaultdict(list)
+    for label in labels:
+        if "group" in label:
+            subgroups[label["group"]].append(label["case_id"])
+            if label["group"] == "useful":
+                subgroups[f"useful:{label['subtype']}"].append(label["case_id"])
+    report["subgroups"] = {
+        group: {
+            "cases": len(ids),
+            "conditions": {
+                c: {
+                    metric: mean(metrics[c][ident][metric] for ident in ids)
+                    for metric in ("ndcg_at_5", "hit_at_5", "mrr")
+                }
+                for c in CONDITIONS
+            },
+        }
+        for group, ids in subgroups.items()
+    }
+    result_map = {r["case_id"]: r for r in results}
+    pair_metrics = defaultdict(lambda: defaultdict(list))
+    for ids in groups.values():
+        if len(ids) != 2 or "group" not in label_map[ids[0]]:
+            continue
+        left, right = sorted(ids)
+        group = label_map[left]["group"]
+        for condition in CONDITIONS:
+            outputs = [result_map[i]["conditions"][condition] for i in (left, right)]
+            valid = all(o["ok"] for o in outputs)
+            values = {"both_succeeded": float(valid)}
+            if group == "irrelevant":
+                # Failed pairs do not disappear or count as stable.
+                values["same_top5_order"] = float(
+                    valid and outputs[0]["order"][:5] == outputs[1]["order"][:5]
+                )
+                values["top5_overlap"] = (
+                    len(set(outputs[0]["order"][:5]) & set(outputs[1]["order"][:5])) / 5
+                    if valid
+                    else 0.0
+                )
+            else:
+                margins = (
+                    [
+                        ranking_metrics(o["order"], label_map[own]["relevance"])[
+                            "ndcg_at_5"
+                        ]
+                        - ranking_metrics(o["order"], label_map[other]["relevance"])[
+                            "ndcg_at_5"
+                        ]
+                        for o, own, other in zip(outputs, (left, right), (right, left))
+                    ]
+                    if valid
+                    else [0.0, 0.0]
+                )
+                values["own_minus_opposite_ndcg"] = mean(margins)
+                values["both_sides_follow_source_change"] = float(
+                    valid and all(m > 0 for m in margins)
+                )
+            pair_metrics[group][condition].append(values)
+    report["counterfactual_behavior"] = {
+        group: {
+            condition: {
+                "pairs": len(rows),
+                **{key: mean(row[key] for row in rows) for key in rows[0]},
+            }
+            for condition, rows in conditions.items()
+        }
+        for group, conditions in pair_metrics.items()
+    }
+    return report

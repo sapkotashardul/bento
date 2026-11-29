@@ -29,3 +29,43 @@ def test_scoring_keeps_failures_pairs_and_rejects_fixtures():
     )
     with pytest.raises(ValueError, match="incomplete_counterfactual"):
         score(results[:1], labels[:1], allow_fixtures=True)
+
+
+def test_counterfactual_scoring_requires_the_appropriate_direction():
+    labels = [
+        {
+            "case_id": "a",
+            "pair_id": "p",
+            "group": "useful",
+            "subtype": "enum",
+            "relevance": {"a": 3, "b": 0},
+        },
+        {
+            "case_id": "b",
+            "pair_id": "p",
+            "group": "useful",
+            "subtype": "enum",
+            "relevance": {"a": 0, "b": 3},
+        },
+    ]
+    results = [
+        {
+            "case_id": ident,
+            "model_mode": "fixture",
+            "conditions": {
+                c: {
+                    "ok": True,
+                    "order": (
+                        ["b", "a"] if ident == "b" and c != "no_cascade" else ["a", "b"]
+                    ),
+                }
+                for c in CONDITIONS
+            },
+        }
+        for ident in ("a", "b")
+    ]
+    report = score(results, labels, allow_fixtures=True)
+    behavior = report["counterfactual_behavior"]["useful"]
+    assert behavior["enum_cascade"]["both_sides_follow_source_change"] == 1
+    assert behavior["no_cascade"]["both_sides_follow_source_change"] == 0
+    assert report["subgroups"]["useful:enum"]["cases"] == 2

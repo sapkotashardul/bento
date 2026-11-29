@@ -2,6 +2,7 @@
 
 from dataclasses import asdict
 from copy import deepcopy
+from datetime import datetime, timezone
 
 CONDITIONS = ("full_gum", "no_cascade", "enum_cascade", "audited_nl_cascade")
 
@@ -42,6 +43,7 @@ def construct_views(
     if type(max_repairs) is not int or not 0 <= max_repairs <= 1:
         raise ValueError("repair_limit")
     active = {p.id: p for p in memory.active(as_of)}
+    as_of_utc = datetime.fromtimestamp(as_of / 1000, timezone.utc).isoformat()
 
     def rendered(p):
         return {**asdict(p), "recency_weight": p.recency(as_of, half_life_days)}
@@ -54,6 +56,7 @@ def construct_views(
                 "direct",
                 {
                     "target": target,
+                    "as_of_utc": as_of_utc,
                     "propositions": [rendered(p) for p in direct_sources.values()],
                 },
             ),
@@ -80,6 +83,7 @@ def construct_views(
     decisions, enum, nl = [], [], []
     context = {
         "target": target,
+        "as_of_utc": as_of_utc,
         "propositions": [rendered(p) for p in cross_sources.values()],
         "direct": direct_text,
     }

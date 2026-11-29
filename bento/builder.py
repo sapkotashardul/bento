@@ -35,6 +35,7 @@ class Builder:
         self.dirty = set()
         self.next_expiry = {}
         self.lock = threading.RLock()
+        self.writer_locks = {}
 
     def _load(self, user):
         if user not in self.memory:
@@ -49,7 +50,12 @@ class Builder:
 
     def ingest(self, user, batch, *, refresh=True, as_of=None):
         with self.lock:
-            memory = Memory.restore(self._load(user).snapshot())
+            writer = self.writer_locks.setdefault(user, threading.Lock())
+        # Serialize updates for one user, while readers continue to see the last
+        # committed view during model inference. All ORAM operations remain serialized.
+        with writer:
+            with self.lock:
+                memory = Memory.restore(self._load(user).snapshot())
             changed = memory.update(batch, self.model)
             at = as_of if as_of is not None else memory.last_observed_at
             if at < memory.last_observed_at:
@@ -87,13 +93,14 @@ class Builder:
                     "as_of": at,
                     "next_expiry": None,
                 }
-            self.store.write_many(updates)
-            self.memory[user] = memory
-            self.next_expiry[user] = expiry
-            if refresh:
-                self.dirty.discard(user)
-            else:
-                self.dirty.add(user)
+            with self.lock:
+                self.store.write_many(updates)
+                self.memory[user] = memory
+                self.next_expiry[user] = expiry
+                if refresh:
+                    self.dirty.discard(user)
+                else:
+                    self.dirty.add(user)
             return {"changed": changed, "view_refreshed": refresh}
 
     def refresh(self, user, as_of):
@@ -115,6 +122,7 @@ class Builder:
 
     def experiment_view(self, user, condition):
         """Offline harness only: never expose this method as an application endpoint."""
-        if condition not in CONDITIONS or user in self.dirty:
-            raise ValueError("experiment_view")
-        return self.store.read(user, f"{self.target}:{condition}")
+        with self.lock:
+            if condition not in CONDITIONS or user in self.dirty:
+                raise ValueError("experiment_view")
+            return self.store.read(user, f"{self.target}:{condition}")

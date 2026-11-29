@@ -6,6 +6,7 @@ from collections import deque
 import json
 from pathlib import Path
 import time
+import threading
 from urllib.parse import urlparse
 
 from bento.batching import wire_json
@@ -70,6 +71,7 @@ class HttpJsonModel:
         self.tokenizer, self.context_limit = tokenizer, context_limit
         self.attempts = 0
         self.records = []
+        self.lock = threading.Lock()
 
     def complete(self, stage, payload):
         if stage not in {
@@ -92,11 +94,13 @@ class HttpJsonModel:
             raise ValueError("prompt_exceeds_context_budget")
         error = None
         for _ in range(self.max_attempts):
-            if self.attempts >= self.max_calls:
-                raise ValueError("inference_attempt_budget_exhausted")
-            self.attempts += 1
+            with self.lock:
+                if self.attempts >= self.max_calls:
+                    raise ValueError("inference_attempt_budget_exhausted")
+                self.attempts += 1
+                attempt = self.attempts
             start = time.monotonic()
-            record = {"stage": stage, "input_tokens": tokens, "attempt": self.attempts}
+            record = {"stage": stage, "input_tokens": tokens, "attempt": attempt}
             try:
                 response = self.client.post(
                     self.endpoint,
@@ -126,7 +130,8 @@ class HttpJsonModel:
                 record.update(ok=False, error=type(exc).__name__)
             finally:
                 record["seconds"] = time.monotonic() - start
-                self.records.append(record)
+                with self.lock:
+                    self.records.append(record)
         raise RuntimeError("bounded_inference_failed") from error
 
     def close(self):

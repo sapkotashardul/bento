@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -38,7 +39,10 @@ class PrivateViewStore:
             offset += count
         if not layout or offset > oram.capacity:
             raise CapacityError("view_layout_capacity")
-        self.write_budget = offset
+        per_user = Counter()
+        for (user, _), record in self.records.items():
+            per_user[user] += len(record["addresses"])
+        self.write_budget = max(per_user.values())
         self.read_budget = max(len(r["addresses"]) for r in self.records.values())
 
     def _aad(self, user, view, version, index, count):
@@ -48,6 +52,8 @@ class PrivateViewStore:
         with self.lock:
             if self.failed:
                 raise IntegrityError("view_store_failed")
+            if len({user for user, _ in updates}) > 1:
+                raise ValueError("one_user_per_view_update")
             operations, versions = [], {}
             # Complete validation/serialization before any write.
             for (user, view), value in sorted(updates.items()):

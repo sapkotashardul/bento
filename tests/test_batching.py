@@ -3,8 +3,12 @@ from bento.batching import chronological_batches
 
 
 def test_batching_preserves_all_evidence_and_boundaries():
-    observations = [{"id": str(i), "timestamp": i, "text": "x" * (20 + i)} for i in range(10)]
-    batches = chronological_batches(observations, len, max_reviews=3, max_tokens=250, cutoff=11)
+    observations = [
+        {"id": str(i), "timestamp": i, "text": "x" * (20 + i)} for i in range(10)
+    ]
+    batches = chronological_batches(
+        observations, len, max_reviews=3, max_tokens=250, cutoff=11
+    )
     assert [o for batch in batches for o in batch] == observations
     assert all(len(batch) <= 3 for batch in batches)
     with pytest.raises(ValueError, match="oversized"):
@@ -18,6 +22,7 @@ def test_batching_preserves_all_evidence_and_boundaries():
 def test_pilot_rejects_changed_artifacts_and_invalid_numbers(tmp_path):
     from test_contracts import _make_pilot_config
     from bento.eval.pilot_plan import summarize
+
     config = _make_pilot_config(tmp_path)
     (tmp_path / "prompts/prompt.txt").write_text("changed after review")
     assert "artifact_mismatch:prompts_dir" in summarize(config, tmp_path)["unresolved"]

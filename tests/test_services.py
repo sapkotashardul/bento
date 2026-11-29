@@ -58,6 +58,15 @@ def test_two_service_authorization_encrypted_view_and_rank_last(tmp_path):
     key = AESGCM.generate_key(bit_length=256)
     sender = MessageFrames(FrameCodec(key, b"view"), frames=2)
     receiver = MessageFrames(FrameCodec(key, b"view"), frames=2)
+    with pytest.raises(ValueError, match="view_transport_capacity"):
+        create_builder_app(
+            builder,
+            device_tokens={"device": "u"},
+            ranker_token="ranker",
+            frame_sender=MessageFrames(
+                FrameCodec(key, b"small", frame_bytes=256), frames=1
+            ),
+        )
     builder_app = create_builder_app(
         builder,
         device_tokens={"device": "u"},
@@ -124,3 +133,46 @@ def test_message_frames_fixed_size_and_replay():
     assert receiver.open(long) == b"b" * 9000
     with pytest.raises(ProtocolError):
         receiver.open(long)
+
+
+def test_ranking_reads_last_committed_view_during_update(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+
+    class BlockingProposer:
+        def complete(self, stage, payload):
+            assert stage == "propose"
+            entered.set()
+            assert release.wait(5)
+            return {"propositions": []}
+
+    schema = FeatureSchema(Path(__file__).resolve().parents[1] / "schema.dev.json")
+    layout = {
+        ("u", name): 4
+        for name in ["__memory__", "__lineage__"] + [f"Food:{c}" for c in CONDITIONS]
+    }
+    store = PrivateViewStore(
+        PathORAMStore(tmp_path / "tree", capacity=32, payload_bytes=512), layout
+    )
+    authority = GrantAuthority()
+    builder = Builder(store, authority, BlockingProposer(), schema, clock=lambda: 200)
+    builder.refresh("u", 100)
+    grant = authority.issue("u", "app", "Food")
+    old = builder.fetch(user="u", app="app", grant=grant)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            update = pool.submit(builder.ingest, "u", [obs()], refresh=False)
+            try:
+                assert entered.wait(3)
+                read = pool.submit(builder.fetch, user="u", app="app", grant=grant)
+                assert read.result(timeout=2) == old
+            finally:
+                release.set()
+            update.result(timeout=3)
+        with pytest.raises(ProtocolError, match="view_requires_refresh"):
+            builder.fetch(user="u", app="app", grant=grant)
+    finally:
+        release.set()
+        store.oram.close()

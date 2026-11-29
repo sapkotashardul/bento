@@ -21,7 +21,7 @@
     "budgeted_disk_hours": 24
   },
   "network_logging_other_allowance_usd": 5,
-  "input_file": "data/amazon_model_inputs.json",
+  "input_file": "data/hh-depth10-v1/amazon_model_inputs.json",
   "input_sha256": null,
   "split": "dev",
   "users": 5,
@@ -32,16 +32,15 @@
     "audited_nl_cascade"
   ],
   "max_calls_per_user": {
-    "shared_extraction": 1,
-    "shared_direct_view": 1,
-    "enum_cascade": 1,
-    "nl_cascade": 1,
-    "nl_auditor": 1,
-    "nl_repair": 1,
-    "nl_reaudit": 1,
-    "ranking": 4,
-    "output_attacker": 4,
-    "candidate_only_attacker": 1
+    "propose": 3,
+    "revise": 2,
+    "direct": 1,
+    "enum": 1,
+    "cascade": 2,
+    "audit": 2,
+    "features": 1,
+    "rank": 4,
+    "attacker": 5
   },
   "max_attempts_per_call": 2,
   "max_new_tokens_per_attempt": 2048,
@@ -60,6 +59,10 @@
     "runtime_limit_and_cleanup_script_tested": false
   },
   "topology": "Separate Builder GPU TEE and Ranker GPU TEE",
-  "schema_file": "schema.dev.json",
-  "prompts_dir": "prompts"
+  "schema_file": "schemas/food-v1.json",
+  "prompts_dir": "prompts",
+  "batch_policy": {
+    "max_reviews": 8,
+    "max_tokens": 4096
+  }
 }

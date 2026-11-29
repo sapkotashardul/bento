@@ -56,6 +56,16 @@ def identity(authorization, tokens):
 
 
 def create_builder_app(builder, *, device_tokens, ranker_token, frame_sender):
+    capacities = [
+        len(record["addresses"]) * builder.store.chunk_bytes
+        for (_, view), record in builder.store.records.items()
+        if view == f"{builder.target}:{builder.condition}"
+    ]
+    if (
+        not capacities
+        or max(capacities) > frame_sender.frames * frame_sender.codec.max_payload
+    ):
+        raise ValueError("view_transport_capacity")
     app = FastAPI(
         title="Bento Builder", docs_url=None, redoc_url=None, openapi_url=None
     )

@@ -1,4 +1,5 @@
 """Validate local pilot configuration and compute call/budget envelopes."""
+
 from __future__ import annotations
 
 import argparse
@@ -57,16 +58,28 @@ def _number(value, name: str, *, positive: bool = False, integer: bool = False):
 
 
 def summarize(config: dict, root: Path = ROOT) -> dict:
-    for name in ("users", "max_simultaneous_gpu_vms", "max_attempts_per_call", "max_new_tokens_per_attempt"):
+    for name in (
+        "users",
+        "max_simultaneous_gpu_vms",
+        "max_attempts_per_call",
+        "max_new_tokens_per_attempt",
+    ):
         _number(config.get(name), name, positive=True, integer=True)
     for name in ("max_run_hours", "allocated_first_run_usd", "authorized_total_usd"):
         _number(config.get(name), name, positive=True)
     for name in ("spent_by_this_work_usd", "network_logging_other_allowance_usd"):
         _number(config.get(name), name)
     _number(config["gpu"].get("planning_rate_usd_per_hour"), "gpu_rate", positive=True)
-    for name in ("total_persistent_disk_gib", "usd_per_gib_hour", "budgeted_disk_hours"):
+    for name in (
+        "total_persistent_disk_gib",
+        "usd_per_gib_hour",
+        "budgeted_disk_hours",
+    ):
         _number(config["storage"].get(name), name, positive=True)
-    if not isinstance(config.get("max_calls_per_user"), dict) or not config["max_calls_per_user"]:
+    if (
+        not isinstance(config.get("max_calls_per_user"), dict)
+        or not config["max_calls_per_user"]
+    ):
         raise ValueError("call_limits_required")
     for name, value in config["max_calls_per_user"].items():
         _number(value, f"calls:{name}", integer=True)
@@ -74,7 +87,10 @@ def summarize(config: dict, root: Path = ROOT) -> dict:
         raise ValueError("configure_the_intended_project")
     if config.get("split") != "dev" or config.get("users") != 5:
         raise ValueError("initial_pilot_is_five_development_users")
-    if config.get("max_simultaneous_gpu_vms") != 2 or not 0 < config.get("max_run_hours", 0) <= 2:
+    if (
+        config.get("max_simultaneous_gpu_vms") != 2
+        or not 0 < config.get("max_run_hours", 0) <= 2
+    ):
         raise ValueError("initial_resource_limits")
 
     input_file = root / config["input_file"]
@@ -83,27 +99,41 @@ def summarize(config: dict, root: Path = ROOT) -> dict:
         raise ValueError("dataset_changed")
 
     cases = json.loads(input_file.read_bytes())["cases"]
-    dev_ids = [case["case_id"] for case in cases if case["split"] == "dev"][: config["users"]]
+    dev_ids = [case["case_id"] for case in cases if case["split"] == "dev"][
+        : config["users"]
+    ]
     if len(dev_ids) != config["users"]:
         raise ValueError("insufficient_development_users")
 
     hours = config["max_run_hours"]
     storage = config["storage"]
     estimate = {
-        "two_gpu_vms": hours * config["max_simultaneous_gpu_vms"] * config["gpu"]["planning_rate_usd_per_hour"],
+        "two_gpu_vms": hours
+        * config["max_simultaneous_gpu_vms"]
+        * config["gpu"]["planning_rate_usd_per_hour"],
         "persistent_disks": (
             storage["total_persistent_disk_gib"]
             * storage["usd_per_gib_hour"]
             * storage["budgeted_disk_hours"]
         ),
-        "network_logging_other_allowance": config["network_logging_other_allowance_usd"],
+        "network_logging_other_allowance": config[
+            "network_logging_other_allowance_usd"
+        ],
     }
     total = sum(estimate.values())
     remaining_budget = config["authorized_total_usd"] - config["spent_by_this_work_usd"]
     if not 0 < total <= config["allocated_first_run_usd"] <= remaining_budget:
         raise ValueError("budget_exceeded")
 
-    logical_calls = config["users"] * sum(config["max_calls_per_user"].values())
+    per_case = config.get("max_calls_by_case")
+    if per_case is not None:
+        if type(per_case) is not dict or set(per_case) != set(dev_ids):
+            raise ValueError("call_limits_case_mismatch")
+        for ident, value in per_case.items():
+            _number(value, f"calls:{ident}", positive=True, integer=True)
+        logical_calls = sum(per_case.values())
+    else:
+        logical_calls = config["users"] * sum(config["max_calls_per_user"].values())
     max_attempts = logical_calls * config["max_attempts_per_call"]
 
     readiness = config.get("prelaunch_readiness")
@@ -124,9 +154,14 @@ def summarize(config: dict, root: Path = ROOT) -> dict:
         if type(value) is not str or not value.strip():
             blockers.append(key)
 
-    for field, pin in (("schema_file", "frozen_schema_sha256"), ("prompts_dir", "frozen_prompts_sha256")):
+    for field, pin in (
+        ("schema_file", "frozen_schema_sha256"),
+        ("prompts_dir", "frozen_prompts_sha256"),
+    ):
         try:
-            if not config.get(field) or artifact_sha256(root / config[field]) != config.get(pin):
+            if not config.get(field) or artifact_sha256(
+                root / config[field]
+            ) != config.get(pin):
                 blockers.append(f"artifact_mismatch:{field}")
         except (ValueError, OSError, TypeError):
             blockers.append(f"artifact_mismatch:{field}")
