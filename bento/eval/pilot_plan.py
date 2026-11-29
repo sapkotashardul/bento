@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 
 from .audit_amazon import ROOT
@@ -26,7 +27,49 @@ REQUIRED_READINESS_CHECKS = (
 )
 
 
+def artifact_sha256(path: Path) -> str:
+    """Hash a file, or a deterministic directory bundle including relative paths."""
+    if path.is_symlink():
+        raise ValueError("artifact_symlink")
+    if path.is_file():
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    if not path.is_dir():
+        raise ValueError("artifact_missing")
+    digest = hashlib.sha256()
+    files = sorted(p for p in path.rglob("*") if p.is_file())
+    if not files:
+        raise ValueError("artifact_empty")
+    for file in files:
+        if file.is_symlink():
+            raise ValueError("artifact_symlink")
+        name, content = file.relative_to(path).as_posix().encode(), file.read_bytes()
+        digest.update(len(name).to_bytes(8, "big") + name)
+        digest.update(len(content).to_bytes(8, "big") + content)
+    return digest.hexdigest()
+
+
+def _number(value, name: str, *, positive: bool = False, integer: bool = False):
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError(f"invalid_numeric:{name}")
+    if (integer and type(value) is not int) or value < 0 or (positive and value == 0):
+        raise ValueError(f"invalid_numeric:{name}")
+    return value
+
+
 def summarize(config: dict, root: Path = ROOT) -> dict:
+    for name in ("users", "max_simultaneous_gpu_vms", "max_attempts_per_call", "max_new_tokens_per_attempt"):
+        _number(config.get(name), name, positive=True, integer=True)
+    for name in ("max_run_hours", "allocated_first_run_usd", "authorized_total_usd"):
+        _number(config.get(name), name, positive=True)
+    for name in ("spent_by_this_work_usd", "network_logging_other_allowance_usd"):
+        _number(config.get(name), name)
+    _number(config["gpu"].get("planning_rate_usd_per_hour"), "gpu_rate", positive=True)
+    for name in ("total_persistent_disk_gib", "usd_per_gib_hour", "budgeted_disk_hours"):
+        _number(config["storage"].get(name), name, positive=True)
+    if not isinstance(config.get("max_calls_per_user"), dict) or not config["max_calls_per_user"]:
+        raise ValueError("call_limits_required")
+    for name, value in config["max_calls_per_user"].items():
+        _number(value, f"calls:{name}", integer=True)
     if not config.get("project") or str(config["project"]).startswith("YOUR_"):
         raise ValueError("configure_the_intended_project")
     if config.get("split") != "dev" or config.get("users") != 5:
@@ -81,6 +124,13 @@ def summarize(config: dict, root: Path = ROOT) -> dict:
         if type(value) is not str or not value.strip():
             blockers.append(key)
 
+    for field, pin in (("schema_file", "frozen_schema_sha256"), ("prompts_dir", "frozen_prompts_sha256")):
+        try:
+            if not config.get(field) or artifact_sha256(root / config[field]) != config.get(pin):
+                blockers.append(f"artifact_mismatch:{field}")
+        except (ValueError, OSError, TypeError):
+            blockers.append(f"artifact_mismatch:{field}")
+
     if config.get("status") != "ready":
         blockers.append("launch_status_not_ready")
 
@@ -96,6 +146,7 @@ def summarize(config: dict, root: Path = ROOT) -> dict:
         "generated_token_cap": max_attempts * config["max_new_tokens_per_attempt"],
         "launch_ready": not blockers,
         "unresolved": blockers,
+        "scope": "Planning only; does not provision resources or enforce a billing cap.",
     }
 
 

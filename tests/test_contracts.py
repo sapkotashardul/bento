@@ -8,7 +8,7 @@ import pytest
 
 from bento.eval.audit_amazon import positive_before_source_cutoff
 from bento.eval.metrics import paired_bootstrap, ranking_metrics
-from bento.eval.pilot_plan import REQUIRED_PINS, REQUIRED_READINESS_CHECKS, summarize
+from bento.eval.pilot_plan import REQUIRED_PINS, REQUIRED_READINESS_CHECKS, artifact_sha256, summarize
 from bento.eval.prepare_candidates import _resolve_duckdb_categories, load_excluded_users
 from bento.eval.validate_data import validate
 from bento.protocol import FrameCodec, GrantAuthority, ProtocolError
@@ -103,6 +103,9 @@ def test_cutoff_excludes_ties_and_future_observations():
 
 
 def _make_pilot_config(tmp_path: Path) -> dict:
+    (tmp_path / "schema.json").write_text('{}')
+    (tmp_path / "prompts").mkdir(exist_ok=True)
+    (tmp_path / "prompts/prompt.txt").write_text('test prompt')
     input_path = tmp_path / "inputs.json"
     payload = {"cases": [{"case_id": f"c{i}", "split": "dev"} for i in range(5)]}
     input_bytes = json.dumps(payload).encode()
@@ -130,6 +133,10 @@ def _make_pilot_config(tmp_path: Path) -> dict:
         "max_new_tokens_per_attempt": 512,
         "status": "ready",
         **{pin: "pinned-value" for pin in REQUIRED_PINS},
+        "schema_file": "schema.json",
+        "prompts_dir": "prompts",
+        "frozen_schema_sha256": artifact_sha256(tmp_path / "schema.json"),
+        "frozen_prompts_sha256": artifact_sha256(tmp_path / "prompts"),
         "prelaunch_readiness": {check: True for check in REQUIRED_READINESS_CHECKS},
     }
 

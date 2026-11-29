@@ -4,12 +4,12 @@
 
 ## Architecture
 
-Bento splits user-model construction from third-party serving across two separate confidential compute services:
+Bento's intended deployment splits user-model construction from third-party serving across two separate confidential compute services:
 
 1. **Builder Service (stateful):** Ingests observations from the user's device, extracts natural-language propositions, routes direct within-domain preferences to their target partition, propagates cross-domain updates via a cascade policy, tracks private source-to-view lineage, and persists fixed-size encrypted blocks to external disk via Path ORAM with fixed per-update access budgets.
 2. **Ranking Service (stateless):** Accepts candidate lists and capability grants from third-party applications, fetches only the single authorized partition from the Builder over an authenticated fixed-size channel, ranks the candidates within that isolated context, validates a complete candidate permutation, and returns the top-$k$ IDs.
 
-Within the Builder, Bento compares two cross-domain cascade mechanisms:
+The planned Builder compares two cross-domain cascade mechanisms:
 - **Structured enum cascades:** Restricts cross-domain updates deterministically to an offline-curated `(feature, action)` vocabulary (`PREFER`, `AVOID`, `RANK_LAST`).
 - **Audited natural-language cascades:** Rewrites cross-domain context into target-domain prose screened by an in-enclave auditor LLM.
 
@@ -74,6 +74,12 @@ See [docs/DATA.md](docs/DATA.md) for the Amazon Reviews 2023 preparation methodo
 ```
 
 ## Current Implementation Boundaries
+
+Implemented: local encrypted storage and Path ORAM, fixed-size frame codecs, grant validation, enum validation, public-data preparation, and metric utilities. Builder/Ranker services, GUM updating, cascading views, and confidential cloud deployment are planned until their implementation and deployment checks are recorded.
+
+Deployment requires two separate confidential services, fresh CPU/GPU attestation bound to channel keys before secret release, approved software/model identities, bounded resource lifetimes, and verified cleanup. Local tests do not demonstrate these deployment properties. Frame padding and ORAM alone do not conceal message timing or the number of accesses. Confidential-computing side channels and inference from returned rankings need separate scope statements.
+
+Keep personal accounts, cloud projects, budget approvals, and dated price quotes in ignored `pilot.json` and `LOCAL_RUNBOOK.md`. A budget estimate or alert is not an enforced spending limit.
 
 - `PathORAMStore` encrypts ORAM buckets under a single store-wide `AES-GCM-256` key with per-bucket generation-counter AAD (preventing single-bucket tampering and replay); per-view encryption and the application-facing view layer are still to be implemented.
 - `PathORAMStore.checkpoint()` authenticates snapshot integrity, but preventing whole-checkpoint rollback requires an external freshness anchor.
