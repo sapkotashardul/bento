@@ -10,11 +10,24 @@
   "max_batch_tokens": 4096,
   "storage_interval_seconds": 1,
   "vllm_args": [
-    "--host", "127.0.0.1", "--port", "8000",
-    "--dtype", "bfloat16", "--max-model-len", "32768",
-    "--max-num-seqs", "1", "--gpu-memory-utilization", "0.90",
-    "--enforce-eager", "--no-enable-log-requests", "--no-enable-log-outputs",
-    "--limit-mm-per-prompt", "{\"image\":0,\"video\":0}",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "8000",
+    "--dtype",
+    "bfloat16",
+    "--max-model-len",
+    "32768",
+    "--max-num-seqs",
+    "1",
+    "--gpu-memory-utilization",
+    "0.90",
+    "--enforce-eager",
+    "--no-enable-log-requests",
+    "--no-enable-log-outputs",
+    "--limit-mm-per-prompt",
+    "{\"image\":0,\"video\":0}",
     "--no-enable-prefix-caching"
-  ]
+  ],
+  "request_timeout_seconds": 300
 }

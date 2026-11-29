@@ -54,3 +54,41 @@ def test_batch_call_bounds_include_revision_and_repairs():
     assert stage_caps(1)["revise"] == 0
     assert stage_caps(3)["revise"] == 2
     assert sum(sum(stage_caps(b).values()) for b in [2, 2, 3, 2, 2]) == 97
+
+
+def test_timeout_and_truncation_diagnostics(monkeypatch):
+    import pytest
+
+    class Tokenizer:
+        def chat(self, *args):
+            return "fixture"
+        def count(self, text):
+            return 1
+
+    real_client = httpx.Client
+    settings = {}
+    def client_factory(**kwargs):
+        settings.update(kwargs)
+        return real_client(transport=httpx.MockTransport(lambda req: httpx.Response(
+            200, json={"choices": [{"finish_reason": "length",
+                     "message": {"content": "{}"}}],
+                     "usage": {"completion_tokens": 2048}})), **kwargs)
+    monkeypatch.setattr(httpx, "Client", client_factory)
+    model = HttpJsonModel("http://localhost/v1", "fixture",
+                         Path(__file__).resolve().parents[1] / "prompts",
+                         live=True, tokenizer=Tokenizer(), max_attempts=1)
+    assert settings["timeout"] == 300
+    with pytest.raises(RuntimeError, match="bounded_inference_failed"):
+        model.complete("cascade", {})
+    assert model.records[0]["finish_reason"] == "length"
+    assert model.records[0]["ok"] is False
+    assert model.records[0]["usage"]["completion_tokens"] == 2048
+    model.close()
+
+
+def test_invalid_model_timeouts_rejected():
+    import pytest
+    for timeout in (0, -1, 601, True, "300", float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="inference_timeout"):
+            HttpJsonModel("http://localhost/v1", "fixture", ".",
+                          live=True, timeout=timeout)

@@ -262,6 +262,7 @@ class AttestedClient:
         controller_key=None,
         workload_role=None,
         client=None,
+        request_timeout=1800,
     ):
         if (controller_key is None) == (workload_role is None):
             raise ValueError("one_client_identity_required")
@@ -271,7 +272,9 @@ class AttestedClient:
             raise ValueError("rpc_url")
         self.url, self.server_role, self.policy = url.rstrip("/"), server_role, policy
         self.controller_key, self.workload_role = controller_key, workload_role
-        self.client = client or httpx.Client(timeout=600)
+        if type(request_timeout) not in (int, float) or not 0 < request_timeout <= 7200:
+            raise ValueError("rpc_timeout")
+        self.client = client or httpx.Client(timeout=request_timeout)
         self.owns_client = client is None
         self.lock, self.connected, self.failed = threading.Lock(), False, False
         self.started = False

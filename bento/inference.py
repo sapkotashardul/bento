@@ -38,7 +38,7 @@ class HttpJsonModel:
         max_calls=100,
         max_attempts=2,
         max_new_tokens=2048,
-        timeout=120,
+        timeout=300,
         api_key=None,
         tokenizer=None,
         context_limit=32768,
@@ -55,6 +55,8 @@ class HttpJsonModel:
             for x in (max_calls, max_attempts, max_new_tokens, context_limit)
         ):
             raise ValueError("inference_limits")
+        if type(timeout) not in (int, float) or not 0 < timeout <= 600:
+            raise ValueError("inference_timeout")
         import httpx
 
         self.client = httpx.Client(
@@ -119,6 +121,7 @@ class HttpJsonModel:
                 body = response.json()
                 record["usage"] = body.get("usage")
                 choice = body["choices"][0]
+                record["finish_reason"] = choice.get("finish_reason")
                 if choice.get("finish_reason") != "stop":
                     raise ValueError("incomplete_model_response")
                 value = json.loads(choice["message"]["content"])

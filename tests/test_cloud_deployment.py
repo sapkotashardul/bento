@@ -145,9 +145,10 @@ def test_launch_plan_pins_two_vms_and_deletes_at_same_deadline():
         )
 
 
+@pytest.mark.parametrize("shutdown_on_exit", [True, False])
 @pytest.mark.parametrize("failure", ["attestation", "case", "startup", None])
 def test_controller_attests_both_before_config_and_preserves_failures(
-    tmp_path, failure
+    tmp_path, failure, shutdown_on_exit
 ):
     inputs = tmp_path / "inputs.json"
     inputs.write_text(
@@ -164,6 +165,7 @@ def test_controller_attests_both_before_config_and_preserves_failures(
     )
     policy = json.loads(json.dumps(policies()))
     plan = {
+        "shutdown_on_exit": shutdown_on_exit,
         "input_sha256": hashlib.sha256(inputs.read_bytes()).hexdigest(),
         "case_ids": [str(i) for i in range(5)],
         "expires_at": int(time.time()) + 300,
@@ -232,6 +234,7 @@ def test_controller_attests_both_before_config_and_preserves_failures(
     report = json.loads((out / "report.json").read_text())
     assert len(report["cases"]) == 5
     assert report["vm_cleanup_required"] is True
+    assert any(path == "/shutdown" for _, path in events) == shutdown_on_exit
     overheads = json.loads((out / "overheads.json").read_text())
     assert overheads["cases"] == 5
     assert overheads["cost"]["status"] == "not_measured"

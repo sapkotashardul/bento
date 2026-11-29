@@ -233,6 +233,7 @@ class Workload:
                 tokenizer=tokenizer,
                 context_limit=settings["context_limit"],
                 max_new_tokens=settings["max_new_tokens"],
+                timeout=settings["request_timeout_seconds"],
                 max_attempts=settings["max_attempts_per_call"],
                 max_calls=settings["builder_attempt_budget"]
                 if self.role == "builder"

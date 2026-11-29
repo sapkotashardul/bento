@@ -28,6 +28,9 @@ def execute(plan, *, controller_key, inputs, out, client_factory=AttestedClient)
         raise ValueError("selected_cases_changed")
     if not time.time() + 60 < plan["expires_at"] <= time.time() + 7200:
         raise ValueError("pilot_deadline")
+    shutdown_on_exit = plan.get("shutdown_on_exit", True)
+    if type(shutdown_on_exit) is not bool:
+        raise ValueError("shutdown_policy")
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     key = Ed25519PrivateKey.from_private_bytes(Path(controller_key).read_bytes())
@@ -45,6 +48,7 @@ def execute(plan, *, controller_key, inputs, out, client_factory=AttestedClient)
                 server_role=role,
                 policy=parse_policy(service["policy"]),
                 controller_key=key,
+                request_timeout=max(1, plan["expires_at"] - time.time() - 30),
             )
             clients[role].connect()
         controller_times["attest_both_seconds"] = time.monotonic() - started
@@ -128,7 +132,12 @@ def execute(plan, *, controller_key, inputs, out, client_factory=AttestedClient)
             except Exception as exc:
                 metrics[role] = {"unavailable": type(exc).__name__}
             try:
-                shutdown[role] = client.post("/shutdown", {}).json()
+                shutdown[role] = (
+                    client.post("/shutdown", {}).json()
+                    if shutdown_on_exit
+                    else {"stopping": False, "retained_for_debugging": True,
+                          "expires_at": plan["expires_at"]}
+                )
             except Exception:
                 shutdown[role] = {"stopping": False, "external_cleanup_required": True}
             client.close()
