@@ -92,6 +92,16 @@ def plan(
         "cases": rows,
         "stage_call_caps": dict(totals),
         "logical_call_cap": logical,
+        "service_call_caps": {
+            "builder": sum(
+                totals[s]
+                for s in ("propose", "revise", "direct", "enum", "cascade", "audit")
+            ),
+            "ranker": sum(totals[s] for s in ("features", "rank")),
+            "attacker": totals["attacker"],
+        },
+        "refresh_policy": "one_final_refresh_after_all_chronological_batches",
+        "ranking_policy": "one_shared_feature_pass_then_four_conditions",
         "attempt_cap": 2 * logical,
         "max_new_tokens_per_attempt": 2048,
         "generated_token_cap": 2 * logical * 2048,

@@ -41,6 +41,8 @@ The Builder implements two cross-domain cascade mechanisms:
 | `docs/EXECUTION.md` | Completed runs, frozen inputs, current limitations and next execution gates. |
 | `docs/TRANSPORT.md`, `bento/eval/audit_transport.py` | Padding rationale, development-only capacity audit and local transport scope. |
 | `bento/eval/runner.py`, `bento/eval/counterfactuals.py` | Label-separated four-condition execution, scoring and 20 authored profile pairs. |
+| `bento/eval/research_services.py`, `bento/eval/service_replay.py` | Isolated four-condition research services and a two-process fixture replay; no public Full GUM route. |
+| `docs/PILOT_REVIEW.md` | Research data flow, per-service call budgets and remaining launch gates. |
 | `bento/eval/runtime.py` | One shared multiuser ORAM tree for sequential experiment replay, retaining independent per-user/per-view keys. |
 | `tests/` | Unit tests for storage, framing, grants, enum validation, cutoffs, and metrics. |
 
@@ -91,6 +93,8 @@ See [docs/DATA.md](docs/DATA.md) for the Amazon Reviews 2023 preparation methodo
 Implemented and locally tested: encrypted view storage above Path ORAM, framing and grants, batched GUM updating, both cascade mechanisms, Builder/Ranker HTTP interfaces, data preparation, label-separated evaluation and bounded inference clients. A five-user scripted run exercised complete histories and all four conditions. It is a pipeline check, not a recommendation result.
 
 The local replay now uses one shared ORAM tree across its users. Optional clock-driven storage alternates fixed-budget read and write slots, including dummy accesses when idle. The local HTTP integration supports paced 16 KiB upload slots, queued 4 KiB acknowledgements, and 68 KiB view responses. Large uploads span several slots and reach Builder only after complete verified reassembly. The client retains accepted sources until a commit acknowledgement. Model work happens in a separate worker, with no synchronous `/ingest` bypass in padded-upload mode. See [TRANSPORT.md](docs/TRANSPORT.md) for capacity evidence and limitations.
+
+The four-condition runner also supports a dedicated research Builder and Ranker. It preserves chronological batching and one final view refresh, extracts candidate features once, and returns results to the controller without writing plaintext experiment reports on Builder disk. Research routes require separate credentials and are absent from the public app factories. See [PILOT_REVIEW.md](docs/PILOT_REVIEW.md) for a local fixture replay and the distinction from paced device uploads.
 
 Pending: production container build and model loading, attested session/key-release integration, reconnect/resumption handling, real CPU/GPU attestation, resource cleanup validation, and live-model development/evaluation runs. Service contracts passed both HTTP test-client checks and a two-process localhost smoke test with fictional input; neither demonstrates a TEE. A screenshot observer is not implemented. View/ranking requests remain request-driven, and server response timing is not padded to a fixed release offset.
 

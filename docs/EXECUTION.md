@@ -75,7 +75,7 @@ The first explicit profile was `config/transport-v1.json`: 4 KiB frames; four up
 
 `results/transport-v1/development-capacity.json` audits all ten development users and 25 batches using the exact envelope and maximum message-ID length. Median/p95/maximum upload bytes are 3,364/5,768/11,173; all fit with at least 5,035 bytes remaining. The current view allocation allows 65,080 JSON bytes, within the 68,910-byte view-channel capacity. No held-out users, labels, model outputs or paid calls were used to select these limits. Storage allocations and model batching remain unchanged.
 
-The HTTP `/exchange/{slot}` adapter queues uploads and emits padded acknowledgements/dummies independently of model completion. It binds identity to a pre-established session, rejects uploaded identity fields and duplicate message IDs, and disables legacy `/ingest` when enabled. The shared worker refreshes views for each accepted upload. Offline evaluation currently constructs final views only after the complete history: reconcile that difference and recompute model-call bounds before a remote pilot rather than applying the earlier 97-call bound to the streaming service.
+The HTTP `/exchange/{slot}` adapter queues uploads and emits padded acknowledgements/dummies independently of model completion. It binds identity to a pre-established session, rejects uploaded identity fields and duplicate message IDs, and disables legacy `/ingest` when enabled. The shared worker refreshes views for each accepted upload. The dedicated research replay described below preserves offline evaluation's final-refresh policy. Its 97-call bound still does not apply to the per-upload-refresh streaming service.
 
 `results/transport-v1/local-padded-service-smoke.json` records a successful two-process localhost test: 20 exchanges at 0.5-second intervals, each 16 KiB up / 4 KiB down, with an independent 0.5-second Builder storage clock, then authorized encrypted view retrieval and ID-only ranking. Models and keys were fixtures, with no attestation. At that milestone, verification passed 50 tests, covering overflow, session/profile authentication, asynchronous replies, identity binding, duplicate messages, queue failure isolation and clock overruns. See [TRANSPORT.md](TRANSPORT.md) for reproducible commands and limitations.
 
@@ -90,6 +90,41 @@ The repeated development audit, `results/transport-v2/development-capacity.json`
 `bento/channel_setup.py` connects the attestation verifier to device mailbox creation. The nonce and key derivation bind challenge, both ephemeral keys, Builder role and transport profile. The client derives usable channel keys only after successful verification. Tests with signed fixture evidence reject invalid images, omitted/substituted profile bindings and repeated handshakes. This is not real hardware verification; authenticated user/session registration and the production launch path remain pending. See [CHANNEL_SETUP.md](CHANNEL_SETUP.md).
 
 The full local suite now passes 63 tests. Model context limits, private-store capacity, session duration and restart recovery remain explicit limits; multipart transfer does not solve them. Sources rejected downstream remain available in the client pending queue. Original frozen benchmark inputs and labels remain on the controller.
+
+## Four-condition replay across separate services
+
+The dedicated research factories in `bento/eval/research_services.py` reuse the
+same construction and ranking functions as local evaluation. Builder ingests all
+chronological batches with `refresh=False`, performs one final refresh, and only
+then requests ranking. Ranker extracts features once, fetches each of the four
+contexts directly over the existing 68 KiB encrypted channel, and returns
+permutations and measurements. Source observations are never part of the Ranker
+request. Evaluator labels are not accepted by either service. Builder does not
+persist plaintext experiment reports; the controller saves them.
+
+Full GUM is restricted to these explicitly enabled research services with
+separate controller/peer credentials and a selected-case registry. Public app
+factories have no research routes. Fetches are restricted to the active refreshed
+case and one per condition; repeated cases are rejected without another model
+run. The bulk replay control traffic is ordinary local HTTP, **not** the paced
+device upload protocol. The latter retains its per-update refresh behavior.
+Neither local test demonstrates attestation or complete traffic-analysis privacy.
+
+`results/service-replay-v2/report.json` records a successful five-user replay:
+69 observations, 11 batches, all 20 condition results, and both process exit codes
+zero. One shared ORAM tree serves all users. The 82 scripted model calls were
+within the 97-call plan; features ran five times, rankings twenty times. The first
+attempt (`service-replay-v1`) completed rankings but failed to collect final
+reports when shutdown used termination signals. The harness now requests graceful
+shutdown before terminating a stuck process; the second run verified final
+accounting and cleanup. This is fixture evidence, not recommendation quality.
+
+The suite passes 66 tests, including local/remote result equivalence, single-final-
+refresh counts, role authentication, label rejection, user/view binding, no
+public research endpoints, and repeat-request rejection. See [PILOT_REVIEW.md](PILOT_REVIEW.md)
+for the data flow, role call budgets, reproduction command and deployment gates.
+The updated `results/pilot-review-v2/execution-plan.json` retains the 97 logical /
+194 attempt bound. Launch readiness remains false.
 
 ## Evaluation definition
 
@@ -116,7 +151,7 @@ Cloud price quotes, account/project identifiers, budget allocation and absolute 
 
 ## Remaining execution gates
 
-1. Finish the deployment harness: the local padded upload/service/storage integration passes; add production session establishment and lifecycle handling. Pin/build the inference image and model revision; connect the frozen-data runner across separate Builder and Ranker processes, preserve its final-refresh policy or recompute streaming call costs, and keep evaluator labels on the controller.
+1. Finish the deployment harness: the local padded upload/service/storage integration passes; add production session establishment and lifecycle handling. Pin/build the inference image and model revision. The dedicated research runner now connects separate Builder and Ranker processes with final-refresh semantics; production attested connections and image loading remain pending. Keep evaluator labels on the controller.
 2. Integrate the locally tested attestation-to-channel setup into authenticated HTTP user/session registration and key release. `bento/channel_setup.py` binds the transport profile and ephemeral keys; signed-fixture tests are not successful hardware attestation.
 3. Login and read-only quota/region checks passed; quota does not reserve capacity. Build the dedicated identity/network plan, absolute shutdown deadline and independently tested cleanup commands. The required Confidential Computing API is not enabled and has been left unchanged. Docker's local daemon was not running at the last check.
 4. Produce the final dated two-GPU cost envelope, image digest and exact commands for review, including continuous dummy I/O and queueing delay. Do not enable APIs, provision resources, or call paid inference before explicit approval of that review.

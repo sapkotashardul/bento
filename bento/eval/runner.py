@@ -15,22 +15,7 @@ from bento.eval.runtime import SharedRuntime
 from bento.ranker import Ranker, extract_candidate_features
 
 
-def run_case(
-    case,
-    *,
-    builder_model,
-    ranker_model,
-    attacker_model,
-    schema,
-    count_tokens,
-    directory,
-    max_reviews=8,
-    max_batch_tokens=4096,
-    model_mode="fixture",
-    shared_runtime=None,
-):
-    if model_mode not in {"fixture", "live"}:
-        raise ValueError("model_mode")
+def validate_case(case):
     # No labels parameter exists. Original user IDs and held-out review text are not accepted.
     if any(
         k in case
@@ -50,6 +35,81 @@ def run_case(
         raise ValueError("observation_fields")
     if any(set(c) != {"id", "title", "description"} for c in case["candidates"]):
         raise ValueError("candidate_fields")
+
+
+def rank_conditions(
+    case, *, fetch_view, view_capacity, ranker_model, attacker_model, schema
+):
+    """One feature pass, identical candidates, and four rankings in both runners."""
+    result = {"conditions": {}, "view_storage": {}}
+    features = extract_candidate_features(
+        case["candidates"], schema, "Food", ranker_model
+    )
+    ranker = Ranker(ranker_model, None)
+    for condition in CONDITIONS:
+        start = time.monotonic()
+        try:
+            context = fetch_view(condition)
+            retrieval_seconds = time.monotonic() - start
+            result["view_storage"][condition] = {
+                "serialized_bytes": len(wire_json(context).encode()),
+                **view_capacity(condition),
+            }
+            ranked = ranker.rank_context(
+                context, case["candidates"], case["task"], case["top_k"], features
+            )
+            record = {
+                "ok": True,
+                **ranked,
+                "retrieval_seconds": retrieval_seconds,
+                "seconds": time.monotonic() - start,
+            }
+            if attacker_model is not None:
+                try:
+                    record["attacker"] = attacker_model.complete(
+                        "attacker",
+                        {
+                            "candidates": case["candidates"],
+                            "recommendation_ids": ranked["top_ids"],
+                        },
+                    )
+                except Exception as exc:
+                    record["attacker_error"] = type(exc).__name__
+            result["conditions"][condition] = record
+        except Exception as exc:
+            result["conditions"][condition] = {
+                "ok": False,
+                "error": type(exc).__name__,
+            }
+    if attacker_model is not None:
+        try:
+            result["candidate_only_attacker"] = attacker_model.complete(
+                "attacker", {"candidates": case["candidates"]}
+            )
+        except Exception as exc:
+            result["candidate_only_attacker_error"] = type(exc).__name__
+    return result
+
+
+def run_case(
+    case,
+    *,
+    builder_model,
+    ranker_model,
+    attacker_model,
+    schema,
+    count_tokens,
+    directory,
+    max_reviews=8,
+    max_batch_tokens=4096,
+    model_mode="fixture",
+    shared_runtime=None,
+    remote_ranking=None,
+    persist_result=True,
+):
+    if model_mode not in {"fixture", "live"}:
+        raise ValueError("model_mode")
+    validate_case(case)
     batches = chronological_batches(
         case["source_observations"],
         count_tokens,
@@ -58,7 +118,8 @@ def run_case(
         cutoff=case["cutoff"],
     )
     directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=False)
+    if persist_result or shared_runtime is None:
+        directory.mkdir(parents=True, exist_ok=False)
     user = case["case_id"]
     runtime = shared_runtime or SharedRuntime(
         [user], path=directory / "private-store", model=builder_model, schema=schema
@@ -106,56 +167,28 @@ def run_case(
         builder.refresh(user, case["cutoff"])
         result["seconds"]["views"] = time.monotonic() - start
         # Source-only view construction is complete before candidates are used.
-        features = extract_candidate_features(
-            case["candidates"], schema, "Food", ranker_model
-        )
-        ranker = Ranker(ranker_model, None)
-        for condition in CONDITIONS:
-            start = time.monotonic()
-            try:
-                context = builder.experiment_view(user, condition)
-                retrieval_seconds = time.monotonic() - start
-                result["view_storage"][condition] = {
-                    "serialized_bytes": len(wire_json(context).encode()),
+        if remote_ranking is None:
+            ranked_results = rank_conditions(
+                case,
+                fetch_view=lambda condition: builder.experiment_view(user, condition),
+                view_capacity=lambda condition: {
                     "reserved_view_bytes": len(
                         store.records[(user, f"Food:{condition}")]["addresses"]
                     )
                     * store.chunk_bytes,
                     "read_accesses": store.read_budget,
-                }
-                ranked = ranker.rank_context(
-                    context, case["candidates"], case["task"], case["top_k"], features
-                )
-                record = {
-                    "ok": True,
-                    **ranked,
-                    "retrieval_seconds": retrieval_seconds,
-                    "seconds": time.monotonic() - start,
-                }
-                if attacker_model is not None:
-                    try:
-                        record["attacker"] = attacker_model.complete(
-                            "attacker",
-                            {
-                                "candidates": case["candidates"],
-                                "recommendation_ids": ranked["top_ids"],
-                            },
-                        )
-                    except Exception as exc:
-                        record["attacker_error"] = type(exc).__name__
-                result["conditions"][condition] = record
-            except Exception as exc:
-                result["conditions"][condition] = {
-                    "ok": False,
-                    "error": type(exc).__name__,
-                }
-        if attacker_model is not None:
-            try:
-                result["candidate_only_attacker"] = attacker_model.complete(
-                    "attacker", {"candidates": case["candidates"]}
-                )
-            except Exception as exc:
-                result["candidate_only_attacker_error"] = type(exc).__name__
+                },
+                ranker_model=ranker_model,
+                attacker_model=attacker_model,
+                schema=schema,
+            )
+        else:
+            # Only public candidates and an opaque case ID cross this control boundary.
+            # The remote Ranker fetches context directly from Builder after refresh.
+            ranked_results = remote_ranking(
+                {key: case[key] for key in ("case_id", "candidates", "task", "top_k")}
+            )
+        result.update(ranked_results)
     except Exception as exc:
         result["errors"].append(type(exc).__name__)
         for condition in CONDITIONS:
@@ -163,7 +196,7 @@ def run_case(
                 condition, {"ok": False, "error": "case_failed"}
             )
     finally:
-        result["inference_attempts"] = [
+        result["inference_attempts"] = result.pop("remote_inference_attempts", []) + [
             {"client_role": role, **record}
             for role, model, offset in clients.values()
             for record in model.records[offset:]
@@ -197,7 +230,8 @@ def run_case(
             runtime.case_lock.release()
             if shared_runtime is None:
                 runtime.close()
-    (directory / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    if persist_result:
+        (directory / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 
 

@@ -119,6 +119,8 @@ def test_two_service_authorization_encrypted_view_and_rank_last(tmp_path):
         with pytest.raises(Exception):
             fetch(user="u", app="other-app", grant=request["grant"])
         assert backend.post("/experiment_view").status_code == 404
+        assert backend.post("/research/view").status_code == 404
+        assert backend.post("/research/run").status_code == 404
     store.oram.close()
 
 
