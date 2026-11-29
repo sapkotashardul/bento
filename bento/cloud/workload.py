@@ -135,6 +135,9 @@ class Workload:
         self.server = None
         self.phase_seconds = {}
         self.ready_at = None
+        self.active_case = None
+        self.research_results = {}
+        self.decoding_changes = []
 
     @contextmanager
     def phase(self, name):
@@ -150,6 +153,8 @@ class Workload:
             value = {
                 "role": self.role,
                 "state": self.state,
+                "active_case": self.active_case,
+                "decoding_changes": list(self.decoding_changes),
                 "workload_alive_seconds": time.monotonic() - self.created,
                 "startup_phase_seconds": dict(self.phase_seconds),
                 "ready_elapsed_seconds": time.monotonic() - self.ready_at
@@ -161,6 +166,13 @@ class Workload:
             with self.model.lock:
                 records = list(self.model.records)
             value["inference"] = inference_summary(records)
+            diagnostic_fields = {"stage", "attempt", "ok", "error", "seconds", "finish_reason",
+                                 "output_mode", "content_chars", "whitespace_chars",
+                                 "trailing_whitespace_chars", "parseable_json"}
+            value["recent_inference_diagnostics"] = [
+                {k: v for k, v in record.items() if k in diagnostic_fields}
+                for record in records[-12:]
+            ]
         if self.peer is not None:
             value["outbound_peer_rpc"] = self.peer.client.measurements.snapshot()
         if self.runtime is not None:
@@ -311,6 +323,29 @@ class Workload:
             return status, wire_json(value).encode()
 
         if principal == "controller":
+            if path == "/debug/inference-options":
+                with self.lock:
+                    if (self.state != "ready" or self.active_case is not None
+                            or self.stop.is_set() or time.time() >= self.config["expires_at"]):
+                        return response(409, {"error": "service_not_idle"})
+                    if (set(payload) != {"output_mode"} or
+                            type(payload["output_mode"]) is not str or
+                            payload["output_mode"] not in {"compact_json", "json_object", "plain_json"}
+                            or len(self.decoding_changes) >= 16):
+                        return response(422, {"error": "invalid_decoding_options"})
+                    self.model.output_mode = payload["output_mode"]
+                    self.decoding_changes.append({"output_mode": payload["output_mode"],
+                                                  "changed_at": time.time()})
+                    return response(200, self.decoding_changes[-1])
+            if path == "/research/result" and self.role == "builder":
+                with self.lock:
+                    if (not self.config or set(payload) != {"case_id"}
+                            or payload["case_id"] not in self.config["case_ids"]):
+                        return response(403, {"error": "case_not_registered"})
+                    ident = payload["case_id"]
+                    if ident in self.research_results:
+                        return response(200, {"state": "completed", **self.research_results[ident]})
+                    return response(202, {"state": "running" if self.active_case == ident else "not_started"})
             if path == "/configure":
                 try:
                     self.configure(payload)
@@ -354,13 +389,28 @@ class Workload:
             if principal == "controller"
             else self.local_peer_token
         )
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=self.inner), base_url="http://internal"
-        ) as client:
-            result = await client.post(
-                path, json=payload, headers={"Authorization": f"Bearer {token}"}
-            )
-        return result.status_code, result.content
+        is_case = path in {"/research/run", "/research/rank"}
+        if is_case:
+            with self.lock:
+                if self.active_case is not None:
+                    return response(409, {"error": "research_case_in_progress"})
+                self.active_case = payload.get("case_id")
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=self.inner), base_url="http://internal"
+            ) as client:
+                result = await client.post(
+                    path, json=payload, headers={"Authorization": f"Bearer {token}"}
+                )
+            if path == "/research/run" and result.status_code == 200:
+                with self.lock:
+                    self.research_results[payload["case_id"]] = {
+                        "http_status": result.status_code, "result": result.json()}
+            return result.status_code, result.content
+        finally:
+            if is_case:
+                with self.lock:
+                    self.active_case = None
 
     def watch(self):
         while not self.stop.wait(1):

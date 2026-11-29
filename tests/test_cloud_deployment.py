@@ -262,3 +262,27 @@ def test_pilot_budget_includes_public_bootstrap_calls(tmp_path):
     )
     with pytest.raises(ValueError):
         summarize({**config, "bootstrap_logical_calls": -1}, tmp_path)
+
+
+def test_decoding_controls_require_idle_controller_and_preserve_expiry(tmp_path):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    key = Ed25519PrivateKey.generate()
+    public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+    w = workload.Workload(tmp_path, {"role": "builder", "controller_public": public})
+    w.state = "ready"
+    w.config = {"expires_at": time.time() + 60, "case_ids": ["alice"]}
+    w.model = SimpleNamespace(output_mode="compact_json", lock=threading.Lock(), records=[])
+    def call(principal, value):
+        return asyncio.run(w.dispatch(principal, "/debug/inference-options", value))[0]
+    assert call("ranker", {"output_mode": "plain_json"}) == 403
+    w.active_case = "alice"
+    assert call("controller", {"output_mode": "plain_json"}) == 409
+    w.active_case = None
+    assert call("controller", {"output_mode": []}) == 422
+    assert call("controller", {"output_mode": "plain_json"}) == 200
+    assert w.model.output_mode == "plain_json" and len(w.decoding_changes) == 1
+    w.config["expires_at"] = time.time() - 1
+    assert call("controller", {"output_mode": "compact_json"}) == 409
+    assert w.model.output_mode == "plain_json"

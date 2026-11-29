@@ -39,6 +39,7 @@ class HttpJsonModel:
         max_attempts=2,
         max_new_tokens=2048,
         timeout=300,
+        output_mode="compact_json",
         api_key=None,
         tokenizer=None,
         context_limit=32768,
@@ -73,6 +74,9 @@ class HttpJsonModel:
         self.tokenizer, self.context_limit = tokenizer, context_limit
         self.attempts = 0
         self.records = []
+        if output_mode not in {"compact_json", "json_object", "plain_json"}:
+            raise ValueError("output_mode")
+        self.output_mode = output_mode
         self.lock = threading.Lock()
 
     def complete(self, stage, payload):
@@ -94,6 +98,13 @@ class HttpJsonModel:
         tokens = self.tokenizer.count(self.tokenizer.chat(prompt, payload))
         if tokens + self.max_new_tokens > self.context_limit:
             raise ValueError("prompt_exceeds_context_budget")
+        mode = self.output_mode
+        decoding = (
+            {"structured_outputs": {"json_object": True, "disable_any_whitespace": True}}
+            if mode == "compact_json" else
+            {"response_format": {"type": "json_object"}}
+            if mode == "json_object" else {}
+        )
         error = None
         for _ in range(self.max_attempts):
             with self.lock:
@@ -102,7 +113,8 @@ class HttpJsonModel:
                 self.attempts += 1
                 attempt = self.attempts
             start = time.monotonic()
-            record = {"stage": stage, "input_tokens": tokens, "attempt": attempt}
+            record = {"stage": stage, "input_tokens": tokens, "attempt": attempt,
+                      "output_mode": mode}
             try:
                 response = self.client.post(
                     self.endpoint,
@@ -114,7 +126,7 @@ class HttpJsonModel:
                         ],
                         "temperature": 0,
                         "max_tokens": self.max_new_tokens,
-                        "response_format": {"type": "json_object"},
+                        **decoding,
                     },
                 )
                 response.raise_for_status()
@@ -122,6 +134,15 @@ class HttpJsonModel:
                 record["usage"] = body.get("usage")
                 choice = body["choices"][0]
                 record["finish_reason"] = choice.get("finish_reason")
+                content = choice["message"].get("content") or ""
+                record["content_chars"] = len(content)
+                record["whitespace_chars"] = sum(c.isspace() for c in content)
+                record["trailing_whitespace_chars"] = len(content) - len(content.rstrip())
+                try:
+                    json.loads(content)
+                    record["parseable_json"] = True
+                except (ValueError, TypeError):
+                    record["parseable_json"] = False
                 if choice.get("finish_reason") != "stop":
                     raise ValueError("incomplete_model_response")
                 value = json.loads(choice["message"]["content"])

@@ -81,6 +81,9 @@ def test_timeout_and_truncation_diagnostics(monkeypatch):
     with pytest.raises(RuntimeError, match="bounded_inference_failed"):
         model.complete("cascade", {})
     assert model.records[0]["finish_reason"] == "length"
+    assert model.records[0]["parseable_json"] is True
+    assert model.records[0]["output_mode"] == "compact_json"
+    assert model.records[0]["content_chars"] == 2
     assert model.records[0]["ok"] is False
     assert model.records[0]["usage"]["completion_tokens"] == 2048
     model.close()
@@ -92,3 +95,25 @@ def test_invalid_model_timeouts_rejected():
         with pytest.raises(ValueError, match="inference_timeout"):
             HttpJsonModel("http://localhost/v1", "fixture", ".",
                           live=True, timeout=timeout)
+
+
+def test_compact_json_request_has_bounded_whitespace(monkeypatch):
+    import json
+    class Tokenizer:
+        def chat(self, *args): return "fixture"
+        def count(self, text): return 1
+    captured = []
+    def reply(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]})
+    client = httpx.Client(transport=httpx.MockTransport(reply))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client)
+    model = HttpJsonModel("http://localhost/v1", "fixture", Path(__file__).resolve().parents[1] / "prompts", live=True, tokenizer=Tokenizer())
+    model.complete("cascade", {})
+    assert captured[0]["structured_outputs"] == {"json_object": True, "disable_any_whitespace": True}
+    assert "response_format" not in captured[0]
+    model.output_mode = "plain_json"
+    model.complete("cascade", {})
+    assert "structured_outputs" not in captured[1] and "response_format" not in captured[1]
+    assert [r["output_mode"] for r in model.records] == ["compact_json", "plain_json"]
+    model.close()

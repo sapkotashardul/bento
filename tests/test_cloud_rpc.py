@@ -324,6 +324,12 @@ def test_complete_service_chain_uses_mutual_attestation(
             "controller",
             "builder",
         }
+        cached = controllers["builder"].post("/research/result", {"case_id": "alice"}).json()
+        assert cached["state"] == "completed" and cached["result"] == result
+        assert workloads["builder"].active_case is None
+        for role, client in controllers.items():
+            changed = client.post("/debug/inference-options", {"output_mode": "plain_json"}).json()
+            assert changed["output_mode"] == workloads[role].model.output_mode == "plain_json"
         assert workloads["ranker"].model.calls["features"] == 1
         assert workloads["ranker"].model.calls["rank"] == 4
         assert not (root / "unused-results").exists()
