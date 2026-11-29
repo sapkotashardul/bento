@@ -1,6 +1,89 @@
 import pytest
+from pathlib import Path
 from bento.cascades import CONDITIONS
+from bento.eval.dry_run import FixtureModel
+from bento.eval.runtime import SharedRuntime
+from bento.eval.runner import run_case
 from bento.eval.runner import score
+from bento.schema import FeatureSchema
+
+
+def test_shared_runtime_keeps_users_separate_in_one_tree(tmp_path):
+    model = FixtureModel()
+    schema = FeatureSchema(Path(__file__).parents[1] / "schemas/food-v1.json")
+
+    def case(user, text):
+        return {
+            "case_id": user,
+            "cutoff": 2000,
+            "source_observations": [
+                {
+                    "id": "same-observation-id",
+                    "timestamp": 1000,
+                    "rating": 5,
+                    "review_title": "",
+                    "text": text,
+                    "product_title": "fictional product",
+                }
+            ],
+            "candidates": [
+                {"id": "a", "title": "fictional item", "description": "plain"}
+            ],
+            "task": "rank groceries",
+            "top_k": 1,
+        }
+
+    with SharedRuntime(
+        ["alice", "bob"], path=tmp_path / "shared-store", model=model, schema=schema
+    ) as runtime:
+        results = []
+        for user, text in (
+            ("alice", "Alice prefers a soft texture."),
+            ("bob", "Bob prefers crunchy foods."),
+        ):
+            result = run_case(
+                case(user, text),
+                builder_model=model,
+                ranker_model=model,
+                attacker_model=None,
+                schema=schema,
+                count_tokens=lambda s: len(s.split()),
+                directory=tmp_path / user,
+                shared_runtime=runtime,
+            )
+            assert all(c["ok"] for c in result["conditions"].values())
+            results.append(result)
+        # Same observation IDs from different users remain different private memories.
+        alice = runtime.builder.memory["alice"].snapshot()
+        bob = runtime.builder.memory["bob"].snapshot()
+        assert "soft texture" in str(alice) and "crunchy foods" not in str(alice)
+        assert "crunchy foods" in str(bob) and "soft texture" not in str(bob)
+        records = runtime.private_store.records
+        assert (
+            records[("alice", "Food:no_cascade")]["key"]
+            != records[("bob", "Food:no_cascade")]["key"]
+        )
+        report = runtime.report()
+        assert report["oram_files"] == 1 and report["users"] == 2
+        assert (
+            sum(r["storage"]["logical_accesses"] for r in results)
+            == report["logical_accesses"]
+        )
+        assert all(r["storage"]["disk_bytes"] == report["disk_bytes"] for r in results)
+        assert not list(tmp_path.glob("*/private-store"))
+        raw = runtime.oram.disk.path.read_bytes()
+        assert b"Alice prefers" not in raw and b"Bob prefers" not in raw
+        with pytest.raises(ValueError, match="already_started"):
+            run_case(
+                case("alice", "Repeated"),
+                builder_model=model,
+                ranker_model=model,
+                attacker_model=None,
+                schema=schema,
+                count_tokens=len,
+                directory=tmp_path / "repeat",
+                shared_runtime=runtime,
+            )
 
 
 def test_scoring_keeps_failures_pairs_and_rejects_fixtures():

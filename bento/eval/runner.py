@@ -9,13 +9,10 @@ from statistics import mean
 import time
 
 from bento.batching import chronological_batches, wire_json
-from bento.builder import Builder
 from bento.cascades import CONDITIONS
 from bento.eval.metrics import paired_bootstrap, ranking_metrics
-from bento.protocol import GrantAuthority
+from bento.eval.runtime import SharedRuntime
 from bento.ranker import Ranker, extract_candidate_features
-from bento.storage import PathORAMStore
-from bento.views import PrivateViewStore
 
 
 def run_case(
@@ -30,6 +27,7 @@ def run_case(
     max_reviews=8,
     max_batch_tokens=4096,
     model_mode="fixture",
+    shared_runtime=None,
 ):
     if model_mode not in {"fixture", "live"}:
         raise ValueError("model_mode")
@@ -61,13 +59,25 @@ def run_case(
     )
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=False)
-    layout = {("subject", "__memory__"): 64, ("subject", "__lineage__"): 16}
-    layout.update({("subject", f"Food:{c}"): 16 for c in CONDITIONS})
-    oram = PathORAMStore(directory / "private-store", capacity=sum(layout.values()))
-    store = PrivateViewStore(oram, layout)
-    builder = Builder(
-        store, GrantAuthority(), builder_model, schema, clock=lambda: case["cutoff"]
+    user = case["case_id"]
+    runtime = shared_runtime or SharedRuntime(
+        [user], path=directory / "private-store", model=builder_model, schema=schema
     )
+    if (
+        runtime.closed
+        or runtime.model is not builder_model
+        or runtime.schema.data != schema.data
+        or user not in runtime.users
+    ):
+        raise ValueError("shared_runtime_configuration")
+    if not runtime.case_lock.acquire(blocking=False):
+        raise ValueError("sequential_case_execution_required")
+    if user in runtime.started_cases:
+        runtime.case_lock.release()
+        raise ValueError("case_already_started")
+    runtime.started_cases.add(user)
+    builder, store = runtime.builder, runtime.store
+    before_storage = runtime.snapshot()
     result = {
         "case_id": case["case_id"],
         "pair_id": case.get("pair_id"),
@@ -90,10 +100,10 @@ def run_case(
     result["view_storage"] = {}
     try:
         for batch in batches:
-            builder.ingest("subject", batch, refresh=False)
+            builder.ingest(user, batch, refresh=False)
         result["seconds"]["memory"] = time.monotonic() - started
         start = time.monotonic()
-        builder.refresh("subject", case["cutoff"])
+        builder.refresh(user, case["cutoff"])
         result["seconds"]["views"] = time.monotonic() - start
         # Source-only view construction is complete before candidates are used.
         features = extract_candidate_features(
@@ -103,7 +113,7 @@ def run_case(
         for condition in CONDITIONS:
             start = time.monotonic()
             try:
-                context = builder.experiment_view("subject", condition)
+                context = builder.experiment_view(user, condition)
                 retrieval_seconds = time.monotonic() - start
                 result["view_storage"][condition] = {
                     "serialized_bytes": len(wire_json(context).encode()),
@@ -156,16 +166,25 @@ def run_case(
             for record in model.records[offset:]
         ]
         result["seconds"]["total"] = time.monotonic() - started
-        result["storage"] = {
-            "logical_accesses": oram.accesses,
-            "physical_io_bytes": sum(t[2] for t in oram.disk.trace),
-            "disk_bytes": oram.disk.path.stat().st_size,
-            "write_budget": store.write_budget,
-            "read_budget": store.read_budget,
-            "max_stash": oram.max_stash,
-            "scope": "Joint four-condition harness, not per-condition production storage. View occupancy is reported separately; fixed capacities intentionally equalize allocated view storage.",
-        }
-        oram.close()
+        try:
+            after_storage = runtime.snapshot()
+            result["storage"] = {
+                **after_storage,
+                **{
+                    key: after_storage[key] - before_storage[key]
+                    for key in (
+                        "logical_accesses",
+                        "physical_io_bytes",
+                        "scheduled_slots",
+                    )
+                },
+                "shared_users": len(runtime.users),
+                "scope": "Case access/I/O deltas include scheduled dummy work during this case. disk_bytes and max_stash describe the shared tree, not an additive per-case allocation. All four research conditions are stored together.",
+            }
+        finally:
+            runtime.case_lock.release()
+            if shared_runtime is None:
+                runtime.close()
     (directory / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 

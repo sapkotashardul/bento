@@ -51,9 +51,23 @@ The lexical candidate audit finds differing explicit pack-count strings in 9/10 
 
 For offline replay, memory is updated batch by batch and views are built once at the prediction cutoff. Dirty or expired views cannot be served. Live ingestion defaults to refreshing after each batch. A scheduled expiry worker is still needed for continuous serving. The current service condition is pinned at construction; alternate conditions and Full GUM are available only to the offline experiment harness.
 
-The latest five-user fixture run is `results/dry-run-depth10-v2/report.json`; v1 is retained. Its 69 observations formed 11 batches and completed all four conditions. No fixture ranking is eligible for quality scoring. The final local suite passed 37 tests, and static checks passed.
+The earlier five-user fixture run is `results/dry-run-depth10-v2/report.json`; v1 is retained. Its 69 observations formed 11 batches and completed all four conditions. No fixture ranking is eligible for quality scoring.
 
 `python -m bento.eval.service_smoke` also passed with separate Builder and Ranker OS processes communicating over localhost HTTP. Temporary test keys were supplied by the test controller, with no attestation claim. The Ranker process received no grant-signing key. This test uses fictional input and terminates both processes on success or failure.
+
+## Shared storage and clock-driven local replay
+
+`bento.eval.runtime.SharedRuntime` now provisions one shared ORAM tree for the selected users. Each `(user, view)` still has an independent encryption key; memory, lineage and all four experimental views have fixed allocations. The experiment runner remains sequential so per-user model-call and I/O accounting is meaningful. Ordinary Builder code supports multiple users; a TEE per user is not required by this layout.
+
+`ScheduledViewStore` alternates read and write slots on a monotonic clock. Readers and writers enqueue work instead of directly touching the disk. Empty slots perform the same ORAM access budget. Capacity/key errors detected before I/O also consume a dummy budget before completing. An overrun or integrity failure stops the schedule and pending work; it does not issue a catch-up burst. Initialization, checkpoint/restore, final teardown, and explicit failure events are outside the active-session trace claim.
+
+The new five-user fixture run is `results/dry-run-shared-scheduled-v1/report.json`: 69 observations, 11 chronological batches, and all 20 condition results succeeded. It used one-second slots and one 40.23 MiB tree. Across 81 slots it issued 8,384 logical accesses and 3.54 GiB of read/write bytes, including dummy work. Each read slot issued 64 accesses (27.67 MiB); each write slot issued 144 (62.26 MiB). Those byte counts measure requested I/O, not physical-media throughput or cloud cost. Maximum measured slot durations were 0.392 seconds for reads and 0.082 for writes. The cadence is a local test setting, not a frozen production choice.
+
+The current suite passes 43 tests, including shared-user isolation, independent keys, equal real/idle access counts, padded validation failures, scheduler shutdown/overrun behavior, and equal-size real/dummy/reply mailboxes. Static checks pass. Comparing trace sizes and declared slot schedules does not prove indistinguishable internal disk timing or GPU execution.
+
+`PaddedMailbox` queues encrypted fixed-size messages in both directions; receiving a message does not itself invoke inference or storage. The actual paced HTTP adapter and authenticated session lifecycle are still pending. Existing synchronous HTTP service routes are not a traffic-padded deployment. A capacity audit of the five users' 11 batch envelopes found a maximum of 5,673 bytes, within the current 81,072-byte payload allowance (80 KiB ciphertext per direction). Report: `results/pilot-v1/transport-capacity.json`. This checks message capacity, not a working network schedule.
+
+All result files and per-case directories above are controller-side experiment artifacts, not a proposed untrusted-host logging format. The external store has a single shared file; source observations, mapping tables, keys, and private evaluation labels must not be written into cloud host logs. IP/session identity, CPU/GPU activity, intra-slot timing and inference from returned rankings remain outside these tests' guarantees.
 
 ## Evaluation definition
 
@@ -80,10 +94,10 @@ Cloud price quotes, account/project identifiers, budget allocation and absolute 
 
 ## Remaining execution gates
 
-1. Finish the deployment harness: pin/build the inference image and model revision; connect the local service interfaces to the frozen-data runner across separate Builder and Ranker processes; keep evaluator labels on the controller.
+1. Finish the deployment harness: connect paced request/reply mailboxes to the separate service interfaces and shared storage clock; test queue bounds, disconnects, overflow and fixed session cadence locally. Pin/build the inference image and model revision; connect the frozen-data runner across separate Builder and Ranker processes; keep evaluator labels on the controller.
 2. Wire attested session establishment and key release. `bento/attestation.py` verifies signed claims and binds an ephemeral channel key; local signed-fixture tests are not evidence of successful hardware attestation.
-3. Refresh GCP login and read-only quota/region checks. Build the dedicated identity/network plan, absolute shutdown deadline and independently tested cleanup commands. Docker's local daemon was not running at the last check.
-4. Produce the final dated two-GPU cost envelope, image digest and exact commands for review. Do not provision or call paid inference before that review.
+3. Login and read-only quota/region checks passed; quota does not reserve capacity. Build the dedicated identity/network plan, absolute shutdown deadline and independently tested cleanup commands. The required Confidential Computing API is not enabled and has been left unchanged. Docker's local daemon was not running at the last check.
+4. Produce the final dated two-GPU cost envelope, image digest and exact commands for review, including continuous dummy I/O and queueing delay. Do not enable APIs, provision resources, or call paid inference before explicit approval of that review.
 5. Run five development users, inspect memory/cascades without held-out labels, record actual throughput and complete-system overhead, then revise the full-evaluation estimate. Freeze prompts/schema/batching/attacker settings before the held-out runs.
 
 Deployments should follow Google's [Confidential Space workload documentation](https://docs.cloud.google.com/confidential-computing/confidential-space/docs/deploy-workloads) and [external-resource attestation guidance](https://docs.cloud.google.com/confidential-computing/confidential-space/docs/connect-external-resources). The verifier's strict GPU policy requires approved driver/vBIOS values from a verified deployment. No secrets should be released simply because a VM was created with a confidential-compute flag.

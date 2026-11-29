@@ -19,6 +19,7 @@ The Builder implements two cross-domain cascade mechanisms:
 | :--- | :--- |
 | `bento/storage.py` | Disk-backed `PathORAMStore` (fixed-budget batches, per-bucket AEAD with generation counters, encrypted checkpoints) plus `DirectPaddedStore` and `FullScanStore` baselines. |
 | `bento/protocol.py` | Fixed `4096`-byte `AES-GCM` framing (`FrameCodec`) with sequence-number replay protection, and HMAC capability grants (`GrantAuthority`). |
+| `bento/scheduling.py` | Clock-driven real/dummy storage slots and fixed-size encrypted mailboxes. The paced network adapter is still pending. |
 | `bento/schema.py` | Deterministic allowlist validator (`FeatureSchema`) for structured enum cascades. |
 | `bento/gum.py`, `bento/retrieval.py` | Evidence-linked propose/retrieve/revise memory, BM25 revision lookup, temporal validity and optional recency weights. |
 | `bento/batching.py`, `prompts/` | Pinned tokenizer, chronological micro-batches, and bounded model prompts. |
@@ -38,6 +39,7 @@ The Builder implements two cross-domain cascade mechanisms:
 | `docs/IMPLEMENTATION.md` | Ordered implementation and deployment plan. |
 | `docs/EXECUTION.md` | Completed runs, frozen inputs, current limitations and next execution gates. |
 | `bento/eval/runner.py`, `bento/eval/counterfactuals.py` | Label-separated four-condition execution, scoring and 20 authored profile pairs. |
+| `bento/eval/runtime.py` | One shared multiuser ORAM tree for sequential experiment replay, retaining independent per-user/per-view keys. |
 | `tests/` | Unit tests for storage, framing, grants, enum validation, cutoffs, and metrics. |
 
 ## Quick Start
@@ -86,9 +88,11 @@ See [docs/DATA.md](docs/DATA.md) for the Amazon Reviews 2023 preparation methodo
 
 Implemented and locally tested: encrypted view storage above Path ORAM, framing and grants, batched GUM updating, both cascade mechanisms, Builder/Ranker HTTP interfaces, data preparation, label-separated evaluation and bounded inference clients. A five-user scripted run exercised complete histories and all four conditions. It is a pipeline check, not a recommendation result.
 
-Pending: production container build and model loading, attested session/key-release integration, real CPU/GPU attestation, resource cleanup validation, and live-model development/evaluation runs. Service contracts passed both HTTP test-client checks and a two-process localhost smoke test with fictional input; neither demonstrates a TEE. There is no screenshot observer or continuous network-padding scheduler in this repository yet.
+The local replay now uses one shared ORAM tree across its users. Optional clock-driven storage alternates fixed-budget read and write slots, including dummy accesses when idle. Fixed-size mailbox tests cover real/dummy uploads and replies without running inference in the receive path. These are local mechanisms, not a deployed network-privacy system.
 
-Deployment requires two separate confidential services, fresh CPU/GPU attestation bound to channel keys before secret release, approved software/model identities, bounded resource lifetimes, and verified cleanup. Local tests do not demonstrate these deployment properties. Frame padding and ORAM alone do not conceal message timing or the number of accesses. Confidential-computing side channels and inference from returned rankings need separate scope statements.
+Pending: production container build and model loading, attested session/key-release integration, real CPU/GPU attestation, resource cleanup validation, and live-model development/evaluation runs. Service contracts passed both HTTP test-client checks and a two-process localhost smoke test with fictional input; neither demonstrates a TEE. A paced network adapter connecting the mailboxes to those services, session lifecycle handling, and a screenshot observer are not implemented yet. The existing synchronous HTTP `/ingest` route is not a padded-traffic endpoint.
+
+Deployment requires two separate confidential services, fresh CPU/GPU attestation bound to channel keys before secret release, approved software/model identities, bounded resource lifetimes, and verified cleanup. Local tests do not demonstrate these deployment properties. The storage clock controls slot release times and access counts; it does not make individual disk operations constant-time or hide CPU/GPU activity, IP addresses, or session boundaries. Deadline/queue failures are explicit observable failure events. Confidential-computing side channels and inference from returned rankings need separate scope statements.
 
 Keep personal accounts, cloud projects, budget approvals, and dated price quotes in ignored `pilot.json` and `LOCAL_RUNBOOK.md`. A budget estimate or alert is not an enforced spending limit.
 
