@@ -34,12 +34,20 @@ class AttestationPolicy:
     max_age_seconds: int = 300
 
 
-def channel_binding(challenge, client_public, server_public, role):
+def channel_binding(
+    challenge, client_public, server_public, role, *, profile_digest=None
+):
     if any(
         type(x) is not bytes or len(x) != 32
         for x in (challenge, client_public, server_public)
     ) or role not in {"builder", "ranker"}:
         raise ValueError("attestation_binding_fields")
+    if profile_digest is not None and (
+        type(profile_digest) is not str
+        or len(profile_digest) != 64
+        or any(c not in "0123456789abcdef" for c in profile_digest)
+    ):
+        raise ValueError("attestation_profile_digest")
     return hashlib.sha256(
         b"bento-channel-v1\0"
         + role.encode()
@@ -47,13 +55,27 @@ def channel_binding(challenge, client_public, server_public, role):
         + challenge
         + client_public
         + server_public
+        + (
+            b"\0profile\0" + bytes.fromhex(profile_digest)
+            if profile_digest is not None
+            else b""
+        )
     ).hexdigest()
 
 
 def session_keys(
-    private_key, peer_public, challenge, client_public, server_public, role
+    private_key,
+    peer_public,
+    challenge,
+    client_public,
+    server_public,
+    role,
+    *,
+    profile_digest=None,
 ):
-    binding = channel_binding(challenge, client_public, server_public, role)
+    binding = channel_binding(
+        challenge, client_public, server_public, role, profile_digest=profile_digest
+    )
     own = private_key.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
     )
@@ -143,7 +165,9 @@ def _verify_with_trusted_key(token, trusted_key, policy, expected_binding):
     return claims
 
 
-def verify_live(token, policy, *, challenge, client_public, server_public, role):
+def verify_live(
+    token, policy, *, challenge, client_public, server_public, role, profile_digest=None
+):
     import jwt
 
     if not policy.driver_versions or not policy.vbios_versions:
@@ -153,7 +177,9 @@ def verify_live(token, policy, *, challenge, client_public, server_public, role)
         token,
         key,
         policy,
-        channel_binding(challenge, client_public, server_public, role),
+        channel_binding(
+            challenge, client_public, server_public, role, profile_digest=profile_digest
+        ),
     )
 
 
@@ -180,14 +206,19 @@ class WorkloadHandshake:
     This primitive still needs integration with session lifecycle and HTTP transport.
     """
 
-    def __init__(self, challenge, client_public, role):
+    def __init__(self, challenge, client_public, role, *, profile_digest=None):
         self._private = X25519PrivateKey.generate()
         self.server_public = self._private.public_key().public_bytes(
             serialization.Encoding.Raw, serialization.PublicFormat.Raw
         )
         self.challenge, self.client_public, self.role = challenge, client_public, role
+        self.profile_digest = profile_digest
         self.binding = channel_binding(
-            challenge, client_public, self.server_public, role
+            challenge,
+            client_public,
+            self.server_public,
+            role,
+            profile_digest=profile_digest,
         )
 
     def token(self, audience):
@@ -201,4 +232,5 @@ class WorkloadHandshake:
             self.client_public,
             self.server_public,
             self.role,
+            profile_digest=self.profile_digest,
         )

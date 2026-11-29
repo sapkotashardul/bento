@@ -221,6 +221,20 @@ class PaddedMailbox:
         except Full as exc:
             raise ScheduleError("mailbox_queue_full") from exc
 
+    @staticmethod
+    def decode_message(raw):
+        value = json.loads(raw)
+        if (
+            type(value) is not dict
+            or set(value) != {"type", "id", "body"}
+            or value["type"] != "message"
+            or type(value["id"]) is not str
+            or not 0 < len(value["id"]) <= 80
+            or type(value["body"]) is not dict
+        ):
+            raise ProtocolError("mailbox_envelope")
+        return value["id"], value["body"]
+
     def send_slot(self, slot):
         if type(slot) is not int or slot != self.last_send_slot + 1:
             raise ScheduleError("mailbox_send_slot")

@@ -5,6 +5,7 @@ does not implement attestation, anonymity, or constant-time request handling.
 """
 
 from dataclasses import dataclass, field
+import json
 import math
 import threading
 import time
@@ -138,6 +139,56 @@ class PacedUploadClient:
         self.trace = []
         self.failed = False
         self.started = False
+        self._pending = {}
+        self._rejected = set()
+        self._pending_lock = threading.Lock()
+
+    def enqueue(self, message_id, body):
+        """Retain the source until its complete update receives a committed ACK.
+
+        This outbox is in memory. The controller must also keep its original
+        source data for crash recovery; no durable delivery claim is made here.
+        """
+        raw = PaddedMailbox.encode_message(message_id, body)
+        with self._pending_lock:
+            if message_id in self._pending:
+                raise ValueError("upload_id_already_pending")
+            if len(self._pending) >= self.mailbox.outgoing.maxsize:
+                raise ScheduleError("upload_pending_queue_full")
+            self.mailbox.enqueue(message_id, body)
+            self._pending[message_id] = raw
+
+    def collect_acknowledgements(self):
+        results = []
+        with self._pending_lock:
+            while (message := self.mailbox.take()) is not None:
+                ident, body = message
+                if (
+                    ident not in self._pending
+                    or set(body) != {"status"}
+                    or body["status"] not in {"committed", "rejected"}
+                ):
+                    self.failed = True
+                    raise ScheduleError("unexpected_upload_acknowledgement")
+                if body["status"] == "committed":
+                    del self._pending[ident]
+                    self._rejected.discard(ident)
+                else:
+                    self._rejected.add(ident)
+                results.append({"id": ident, **body})
+        return results
+
+    def pending_uploads(self):
+        """Copy retained sources, including failed or partially transmitted jobs."""
+        with self._pending_lock:
+            return [
+                {
+                    "id": ident,
+                    "body": json.loads(raw)["body"],
+                    "status": "rejected" if ident in self._rejected else "awaiting_ack",
+                }
+                for ident, raw in self._pending.items()
+            ]
 
     def exchange(self, slot):
         if self.failed:

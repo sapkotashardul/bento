@@ -16,7 +16,7 @@ from bento.ingress import PacedUploadClient, UploadSession, UploadWorker
 from bento.protocol import GrantAuthority, ProtocolError
 from bento.schema import FeatureSchema
 from bento.services import create_builder_app
-from bento.scheduling import PaddedMailbox, ScheduleError
+from bento.scheduling import ScheduleError
 from bento.storage import PathORAMStore
 from bento.transport import TransportProfile
 from bento.views import PrivateViewStore
@@ -104,16 +104,24 @@ def test_audit_uses_development_inputs_and_reports_overflow_without_resize():
     assert report["users"] == report["batches"] == 1
     assert report["all_fit"]
     small = audit(inputs, lambda s: len(s) // 4, replace(profile, upload_frames=1))
-    assert not small["all_fit"] and small["upload_overflow_batches"] == 1
+    assert small["all_fit"] and small["batches_requiring_multiple_slots"] == 1
     assert small["channels"]["upload"]["ciphertext_bytes"] == 4096
+    bounded = audit(
+        inputs, lambda s: len(s) // 4, replace(profile, max_message_bytes=4096)
+    )
+    assert not bounded["all_fit"] and bounded["upload_overflow_batches"] == 1
+    assert bounded["discarded_batches"] == 0 and bounded["batches"] == 1
 
 
 def test_full_reply_queue_only_closes_its_own_user_session():
     profile = TransportProfile.load()
     alice_client, alice_server = profile.device_mailboxes(*keys(), "alice")
     bob_client, bob_server = profile.device_mailboxes(*keys(), "bob")
-    alice_server = PaddedMailbox(
-        alice_server.sender, alice_server.receiver, queue_capacity=1
+    alice_server = type(alice_server)(
+        alice_server.sender,
+        alice_server.receiver,
+        queue_capacity=1,
+        max_message_bytes=profile.max_message_bytes,
     )
     alice_server.enqueue("undelivered", {"status": "committed"})
     sessions = {
@@ -183,7 +191,9 @@ def test_padded_http_does_not_wait_for_model_and_binds_user_outside_body(tmp_pat
                 "http://testserver", "device", client, client=http
             )
             with pytest.raises(ValueError, match="capacity"):
-                client.enqueue("too-large", {"text": "🙂" * 5000})
+                client.enqueue(
+                    "too-large", {"text": "x" * (profile.max_message_bytes + 1)}
+                )
             assert client.last_send_slot == -1
             client.enqueue("one", {"observations": [obs()], "as_of": 200})
             with ThreadPoolExecutor(max_workers=1) as pool:

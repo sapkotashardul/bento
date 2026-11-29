@@ -137,7 +137,8 @@ def main():
             observation = {
                 "id": "o0",
                 "timestamp": 100,
-                "text": "The household recently grew to six people.",
+                "text": "The household recently grew to six people and prefers bulk staples. "
+                * 800,
                 "product_title": "",
                 "review_title": "Fixture",
                 "rating": 0,
@@ -146,16 +147,18 @@ def main():
             mailbox, _ = profile.device_mailboxes(
                 upload_key, ack_key, "local-smoke-device"
             )
-            mailbox.enqueue(
-                "fixture-update", {"observations": [observation], "as_of": 200}
-            )
             uploader = PacedUploadClient(
                 f"http://127.0.0.1:{builder_port}", "fixture-device", mailbox
             )
+            uploader.enqueue(
+                "fixture-update", {"observations": [observation], "as_of": 200}
+            )
             try:
                 uploader.run(slots=20, interval_seconds=0.5)
-                assert mailbox.take() == ("fixture-update", {"status": "committed"})
-                assert mailbox.take() is None
+                assert uploader.collect_acknowledgements() == [
+                    {"id": "fixture-update", "status": "committed"}
+                ]
+                assert uploader.pending_uploads() == []
                 assert {
                     (r["upload_bytes"], r["reply_bytes"]) for r in uploader.trace
                 } == {(16384, 4096)}
@@ -192,6 +195,7 @@ def main():
                 "upload_schedule": uploader.trace,
                 "view_response_bytes": profile.capacity("view")["ciphertext_bytes"],
                 "storage_interval_seconds": 0.5,
+                "observation_text_bytes": len(observation["text"].encode()),
                 "scope": "Fixed application payload sizes and paced client requests. HTTP/TLS overhead, server response timing, GPU activity, and anonymity are not covered. Fixture keys bypass attestation only in this local smoke test.",
             }
             if args.out:

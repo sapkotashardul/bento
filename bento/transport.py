@@ -8,9 +8,10 @@ from pathlib import Path
 from bento.batching import wire_json
 from bento.protocol import FrameCodec, MessageFrames
 from bento.scheduling import PaddedMailbox
+from bento.multipart import ChunkedMailbox
 
 
-DEFAULT_PROFILE = Path(__file__).resolve().parents[1] / "config/transport-v1.json"
+DEFAULT_PROFILE = Path(__file__).resolve().parents[1] / "config/transport-v2.json"
 
 
 @dataclass(frozen=True)
@@ -20,28 +21,46 @@ class TransportProfile:
     upload_frames: int
     ack_frames: int
     view_frames: int
+    max_message_bytes: int | None = None
 
     def __post_init__(self):
-        if any(type(x) is not int for x in asdict(self).values()):
+        if any(
+            type(v) is not int
+            for k, v in asdict(self).items()
+            if k != "max_message_bytes" or v is not None
+        ):
             raise ValueError("transport_integer_parameters")
-        if self.version != 1 or not 64 <= self.frame_bytes <= 65536:
+        if self.version not in (1, 2) or not 64 <= self.frame_bytes <= 65536:
             raise ValueError("transport_version_or_frame_size")
         if any(
             not 1 <= getattr(self, f"{role}_frames") <= 256
             for role in ("upload", "ack", "view")
         ):
             raise ValueError("transport_frame_count")
+        if (self.version == 1 and self.max_message_bytes is not None) or (
+            self.version == 2
+            and (
+                self.max_message_bytes is None
+                or not 1 <= self.max_message_bytes <= 16 * 1024**2
+            )
+        ):
+            raise ValueError("transport_reassembly_limit")
 
     @classmethod
     def load(cls, path=DEFAULT_PROFILE):
         value = json.loads(Path(path).read_text())
-        if type(value) is not dict or set(value) != set(cls.__dataclass_fields__):
+        expected = set(cls.__dataclass_fields__)
+        if type(value) is dict and value.get("version") == 1:
+            expected.remove("max_message_bytes")
+        if type(value) is not dict or set(value) != expected:
             raise ValueError("transport_profile_fields")
         return cls(**value)
 
     @property
     def digest(self):
-        return hashlib.sha256(wire_json(asdict(self)).encode()).hexdigest()
+        return hashlib.sha256(
+            wire_json({k: v for k, v in asdict(self).items() if v is not None}).encode()
+        ).hexdigest()
 
     def channel(self, role, key, session_id):
         if role not in {"upload", "ack", "view"}:
@@ -71,13 +90,19 @@ class TransportProfile:
     def device_mailboxes(self, upload_key, ack_key, session_id):
         if upload_key == ack_key:
             raise ValueError("independent_direction_keys_required")
+        mailbox = ChunkedMailbox if self.version == 2 else PaddedMailbox
+        kwargs = (
+            {"max_message_bytes": self.max_message_bytes} if self.version == 2 else {}
+        )
         return (
-            PaddedMailbox(
+            mailbox(
                 self.channel("upload", upload_key, session_id),
                 self.channel("ack", ack_key, session_id),
+                **kwargs,
             ),
-            PaddedMailbox(
+            mailbox(
                 self.channel("ack", ack_key, session_id),
                 self.channel("upload", upload_key, session_id),
+                **kwargs,
             ),
         )

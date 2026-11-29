@@ -20,14 +20,14 @@ The Builder implements two cross-domain cascade mechanisms:
 | `bento/storage.py` | Disk-backed `PathORAMStore` (fixed-budget batches, per-bucket AEAD with generation counters, encrypted checkpoints) plus `DirectPaddedStore` and `FullScanStore` baselines. |
 | `bento/protocol.py` | Fixed `4096`-byte `AES-GCM` framing (`FrameCodec`) with sequence-number replay protection, and HMAC capability grants (`GrantAuthority`). |
 | `bento/scheduling.py` | Clock-driven real/dummy storage slots and fixed-size encrypted mailboxes. |
-| `bento/transport.py`, `config/transport-v1.json`, `bento/ingress.py` | Explicit channel capacities, paced device uploads, and asynchronous update acknowledgements. |
+| `bento/transport.py`, `config/transport-v2.json`, `bento/ingress.py`, `bento/multipart.py` | Fixed slots, lossless multipart uploads, retained pending sources and asynchronous acknowledgements. |
 | `bento/schema.py` | Deterministic allowlist validator (`FeatureSchema`) for structured enum cascades. |
 | `bento/gum.py`, `bento/retrieval.py` | Evidence-linked propose/retrieve/revise memory, BM25 revision lookup, temporal validity and optional recency weights. |
 | `bento/batching.py`, `prompts/` | Pinned tokenizer, chronological micro-batches, and bounded model prompts. |
 | `bento/cascades.py`, `schemas/food-v1.json` | Shared direct NL preferences and alternative enum/audited-NL cascades. |
 | `bento/views.py` | Fixed-capacity, independently encrypted views above the ORAM tree. |
 | `bento/builder.py`, `bento/ranker.py`, `bento/services.py` | Separate service interfaces, authorized view fetch, and validated ID-only ranking responses. |
-| `bento/attestation.py` | Google attestation-token verifier and key-binding primitives; hardware/session integration remains pending. |
+| `bento/attestation.py`, `bento/channel_setup.py` | Attestation verifier and profile-bound channel creation; production registration and hardware verification remain pending. |
 | `schema.dev.json` | Initial development feature vocabulary fixture. |
 | `bento/eval/audit_amazon.py` | Streaming review audit and chronological cutoff selection for Amazon Reviews 2023. |
 | `bento/eval/audit_category.py` | DuckDB-backed full-category overlap and history-depth audit (used for `Health_and_Household`). |
@@ -90,7 +90,7 @@ See [docs/DATA.md](docs/DATA.md) for the Amazon Reviews 2023 preparation methodo
 
 Implemented and locally tested: encrypted view storage above Path ORAM, framing and grants, batched GUM updating, both cascade mechanisms, Builder/Ranker HTTP interfaces, data preparation, label-separated evaluation and bounded inference clients. A five-user scripted run exercised complete histories and all four conditions. It is a pipeline check, not a recommendation result.
 
-The local replay now uses one shared ORAM tree across its users. Optional clock-driven storage alternates fixed-budget read and write slots, including dummy accesses when idle. The local HTTP integration supports paced 16 KiB device uploads, queued 4 KiB acknowledgements, and 68 KiB view responses. Model work happens in a separate worker, with no synchronous `/ingest` bypass in padded-upload mode. See [TRANSPORT.md](docs/TRANSPORT.md) for capacity evidence and limitations.
+The local replay now uses one shared ORAM tree across its users. Optional clock-driven storage alternates fixed-budget read and write slots, including dummy accesses when idle. The local HTTP integration supports paced 16 KiB upload slots, queued 4 KiB acknowledgements, and 68 KiB view responses. Large uploads span several slots and reach Builder only after complete verified reassembly. The client retains accepted sources until a commit acknowledgement. Model work happens in a separate worker, with no synchronous `/ingest` bypass in padded-upload mode. See [TRANSPORT.md](docs/TRANSPORT.md) for capacity evidence and limitations.
 
 Pending: production container build and model loading, attested session/key-release integration, reconnect/resumption handling, real CPU/GPU attestation, resource cleanup validation, and live-model development/evaluation runs. Service contracts passed both HTTP test-client checks and a two-process localhost smoke test with fictional input; neither demonstrates a TEE. A screenshot observer is not implemented. View/ranking requests remain request-driven, and server response timing is not padded to a fixed release offset.
 

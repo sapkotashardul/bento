@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "frame_bytes": 4096,
+  "upload_frames": 4,
+  "ack_frames": 1,
+  "view_frames": 17,
+  "max_message_bytes": 1048576
+}

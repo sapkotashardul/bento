@@ -17,7 +17,7 @@ from bento.attestation import (
 )
 
 
-def test_signed_attestation_rejects_wrong_channel_image_and_gpu_mode():
+def attestation_material(binding="a" * 64):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     now = int(time.time())
     policy = AttestationPolicy(
@@ -30,7 +30,6 @@ def test_signed_attestation_rejects_wrong_channel_image_and_gpu_mode():
         ("driver",),
         ("vbios",),
     )
-    binding = "a" * 64
     claims = {
         "iss": ISSUER,
         "aud": policy.audience,
@@ -71,6 +70,14 @@ def test_signed_attestation_rejects_wrong_channel_image_and_gpu_mode():
             },
         },
     }
+
+    return key, policy, claims
+
+
+def test_signed_attestation_rejects_wrong_channel_image_and_gpu_mode():
+    key, policy, claims = attestation_material()
+    binding = "a" * 64
+    now = int(time.time())
 
     def verify(value, nonce=binding):
         return _verify_with_trusted_key(
