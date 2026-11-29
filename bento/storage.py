@@ -69,7 +69,13 @@ class CloudDisk:
 
 
 class PathORAMStore:
-    """Binary-tree Path ORAM holding N logical blocks plus one dummy slot."""
+    """Binary-tree Path ORAM holding N logical blocks plus one dummy slot.
+
+    Buckets are authenticated under a single store-wide AES-GCM-256 key with
+    per-bucket generation counters (preventing single-bucket replay). Per-view
+    key separation lives in the higher-level view layer, and whole-checkpoint
+    rollback protection requires an external freshness anchor.
+    """
 
     header = struct.Struct(">qqI")  # (logical_id, assigned_leaf, payload_length)
 

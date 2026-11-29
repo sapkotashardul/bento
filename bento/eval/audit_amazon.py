@@ -1,4 +1,8 @@
-"""Stream Amazon Reviews 2023 source/target categories and compute user eligibility."""
+"""In-memory streaming audit for smaller Amazon Reviews 2023 categories.
+
+For multi-million-row categories such as Health_and_Household, use the
+DuckDB-backed audit in bento/eval/audit_category.py instead.
+"""
 from __future__ import annotations
 
 import argparse
@@ -82,11 +86,28 @@ def positive_before_source_cutoff(history: list[dict], event: dict, min_chars: i
     return before, substantive
 
 
-def audit(root: Path = ROOT, seed: str = "bento-amazon-v1", min_chars: int = 120) -> dict:
+def audit(
+    root: Path = ROOT,
+    seed: str = "bento-amazon-v1",
+    *,
+    source: str = SOURCE,
+    target: str = TARGET,
+    data_dir: Path | None = None,
+    results_dir: Path | None = None,
+    min_chars: int = 120,
+    min_substantive: int = 3,
+    max_source_reviews: int = 40,
+    max_prior_grocery: int = 60,
+    max_observations: int = 0,
+    keep_short_reviews: bool = True,
+) -> dict:
     cache = root / "data/cache"
-    private = root / "data/private"
-    source_path = cache / f"{SOURCE}.jsonl.gz"
-    manifest = {"source": download(f"{BASE}/review_categories/{SOURCE}.jsonl.gz", source_path)}
+    data_root = data_dir or (root / "data")
+    private = data_root / "private"
+    out_results = results_dir or (root / "results")
+
+    source_path = cache / f"{source}.jsonl.gz"
+    manifest = {"source": download(f"{BASE}/review_categories/{source}.jsonl.gz", source_path)}
 
     histories: dict[str, list[dict]] = defaultdict(list)
     raw_users: set[str] = set()
@@ -119,16 +140,16 @@ def audit(root: Path = ROOT, seed: str = "bento-amazon-v1", min_chars: int = 120
     histories = {
         user: sorted(rows, key=lambda r: (r["timestamp"], r["parent_asin"]))
         for user, rows in histories.items()
-        if sum(len(r["text"].strip()) >= min_chars for r in rows) >= 3
+        if sum(len(r["text"].strip()) >= min_chars for r in rows) >= min_substantive
     }
-    counts["source_users_with_3_substantive_verified_reviews_any_time"] = len(histories)
+    counts[f"source_users_with_{min_substantive}_substantive_verified_reviews_any_time"] = len(histories)
     del raw_users, seen_source
     emit("source_funnel", **counts)
-    save(root / "results/amazon_source_funnel.json", dict(counts))
+    save(out_results / "amazon_source_funnel.json", dict(counts))
     save(private / "source_history_candidates.json", histories)
 
-    grocery_path = cache / f"{TARGET}.jsonl.gz"
-    manifest["target"] = download(f"{BASE}/review_categories/{TARGET}.jsonl.gz", grocery_path)
+    grocery_path = cache / f"{target}.jsonl.gz"
+    manifest["target"] = download(f"{BASE}/review_categories/{target}.jsonl.gz", grocery_path)
     target_histories: dict[str, list[dict]] = defaultdict(list)
     seen_target: set[tuple] = set()
 
@@ -159,8 +180,8 @@ def audit(root: Path = ROOT, seed: str = "bento-amazon-v1", min_chars: int = 120
         for row in rows
         if row["verified_purchase"] and row["rating"] == 5
     }
-    meta_path = cache / f"meta_{TARGET}.jsonl.gz"
-    manifest["metadata"] = download(f"{BASE}/meta_categories/meta_{TARGET}.jsonl.gz", meta_path)
+    meta_path = cache / f"meta_{target}.jsonl.gz"
+    manifest["metadata"] = download(f"{BASE}/meta_categories/meta_{target}.jsonl.gz", meta_path)
 
     meta_fields = ("parent_asin", "title", "description", "features", "categories", "details", "store")
     usable_meta = {}
@@ -181,20 +202,24 @@ def audit(root: Path = ROOT, seed: str = "bento-amazon-v1", min_chars: int = 120
 
         event = max(positives, key=lambda r: (r["timestamp"], r["parent_asin"]))
         before, substantive = positive_before_source_cutoff(histories[user], event, min_chars)
-        if not 3 <= len(before) <= 40:
+        if len(before) < min_substantive or (max_source_reviews and len(before) > max_source_reviews):
             continue
-        counts["users_with_3_to_40_verified_source_reviews_before_T"] += 1
-        if len(substantive) < 3:
+        counts["users_within_source_review_bounds_before_T"] += 1
+        if len(substantive) < min_substantive:
             continue
-        counts["users_with_3_substantive_source_reviews_before_T"] += 1
+        counts["users_with_min_substantive_source_reviews_before_T"] += 1
 
         grocery_before = [row for row in target_history if row["timestamp"] < event["timestamp"]]
-        if sum(row["verified_purchase"] for row in grocery_before) > 60:
+        if max_prior_grocery and sum(row["verified_purchase"] for row in grocery_before) > max_prior_grocery:
             continue
-        counts["users_with_at_most_60_prior_verified_grocery_reviews"] += 1
+        counts["users_within_prior_grocery_limit"] += 1
         if any(row["parent_asin"] == event["parent_asin"] for row in grocery_before):
             continue
         counts["eligible_users_novel_positive_parent"] += 1
+
+        retained = [r for r in before if r["text"].strip()] if keep_short_reviews else list(substantive)
+        if max_observations:
+            retained = retained[-max_observations:]
 
         sort_key = hashlib.sha256(f"{seed}:{user}".encode()).hexdigest()
         eligible.append(
@@ -205,8 +230,9 @@ def audit(root: Path = ROOT, seed: str = "bento-amazon-v1", min_chars: int = 120
                 "cutoff": event["timestamp"],
                 "positive": event,
                 "positive_metadata": usable_meta[event["parent_asin"]],
-                "source_observations": substantive[-8:],
+                "source_observations": retained,
                 "source_reviews_before": len(before),
+                "substantive_source_reviews_before": len(substantive),
                 "grocery_reviews_before": len(grocery_before),
                 "reviewed_target_parents": [row["parent_asin"] for row in target_history],
             }
@@ -215,17 +241,23 @@ def audit(root: Path = ROOT, seed: str = "bento-amazon-v1", min_chars: int = 120
     eligible.sort(key=lambda item: item["sort_key"])
     save(private / "eligible_cases.json", eligible)
     report = {
-        "protocol_version": "eligibility-v1",
+        "protocol_version": "eligibility-v2",
         "seed": seed,
-        "source": SOURCE,
-        "target": TARGET,
+        "source": source,
+        "target": target,
+        "min_chars": min_chars,
+        "min_substantive": min_substantive,
+        "max_source_reviews": max_source_reviews,
+        "max_prior_grocery": max_prior_grocery,
+        "max_observations": max_observations,
+        "keep_short_reviews": keep_short_reviews,
         "funnel": dict(counts),
         "requested_development_users": 10,
         "requested_evaluation_users": 80,
         "enough_for_requested_split": len(eligible) >= 90,
         "inputs": manifest,
     }
-    save(root / "results/amazon_eligibility.json", report)
+    save(out_results / "amazon_eligibility.json", report)
     emit("eligibility_complete", eligible_users=len(eligible), enough_for_requested_split=len(eligible) >= 90)
     return report
 
@@ -233,9 +265,32 @@ def audit(root: Path = ROOT, seed: str = "bento-amazon-v1", min_chars: int = 120
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--source", default=SOURCE)
+    parser.add_argument("--target", default=TARGET)
+    parser.add_argument("--data-dir", type=Path, default=None)
+    parser.add_argument("--results-dir", type=Path, default=None)
     parser.add_argument("--seed", default="bento-amazon-v1")
+    parser.add_argument("--min-chars", type=int, default=120)
+    parser.add_argument("--min-substantive", type=int, default=3)
+    parser.add_argument("--max-source-reviews", type=int, default=40)
+    parser.add_argument("--max-prior-grocery", type=int, default=60)
+    parser.add_argument("--max-observations", type=int, default=0, help="0 retains all pre-T reviews")
+    parser.add_argument("--substantive-only", action="store_true", help="Drop reviews shorter than --min-chars")
     args = parser.parse_args()
-    audit(args.root, args.seed)
+    audit(
+        args.root,
+        args.seed,
+        source=args.source,
+        target=args.target,
+        data_dir=args.data_dir,
+        results_dir=args.results_dir,
+        min_chars=args.min_chars,
+        min_substantive=args.min_substantive,
+        max_source_reviews=args.max_source_reviews,
+        max_prior_grocery=args.max_prior_grocery,
+        max_observations=args.max_observations,
+        keep_short_reviews=not args.substantive_only,
+    )
 
 
 if __name__ == "__main__":

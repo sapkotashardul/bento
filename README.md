@@ -50,22 +50,33 @@ To run the DuckDB category audit as well, install the `audit` extra:
 
 ## Benchmarks & Data Preparation
 
-See [docs/DATA.md](docs/DATA.md) for the full Amazon Reviews 2023 preparation methodology and funnel counts.
+See [docs/DATA.md](docs/DATA.md) for the Amazon Reviews 2023 preparation methodology and funnel counts. All preparation commands support `--source`, `--data-dir`, and `--results-dir` so new categories write to separate directories without overwriting existing frozen splits.
 
 ```bash
 # Local storage scaling benchmark (Direct vs. Full Scan vs. Path ORAM)
 .venv/bin/python -m bento.eval.storage_bench
 
-# Amazon Reviews 2023 pipeline (writes ignored artifacts under data/ and results/)
-.venv/bin/python -m bento.eval.audit_amazon
-.venv/bin/python -m bento.eval.prepare_candidates
-.venv/bin/python -m bento.eval.validate_data
-
-# Full-category DuckDB audit (e.g., Health_and_Household -> Grocery_and_Gourmet_Food)
+# Full-category DuckDB audit (Health_and_Household -> Grocery_and_Gourmet_Food)
 .venv/bin/python -m bento.eval.audit_category \
   --cache data/cache \
   --out results/health-household-audit
+
+# Prepare and validate 20-item comparable candidates from an audit DuckDB
+.venv/bin/python -m bento.eval.prepare_candidates \
+  --source Health_and_Household \
+  --duckdb results/health-household-audit/audit.duckdb \
+  --exclude-users results/health-household-audit/development_exclusions.json \
+  --data-dir data/health_household \
+  --results-dir results/health_household
+.venv/bin/python -m bento.eval.validate_data \
+  --data-dir data/health_household \
+  --results-dir results/health_household
 ```
+
+## Current Implementation Boundaries
+
+- `PathORAMStore` encrypts ORAM buckets under a single store-wide `AES-GCM-256` key with per-bucket generation-counter AAD (preventing single-bucket tampering and replay); per-view encryption and the application-facing view layer are still to be implemented.
+- `PathORAMStore.checkpoint()` authenticates snapshot integrity, but preventing whole-checkpoint rollback requires an external freshness anchor.
 
 ## Configuration
 

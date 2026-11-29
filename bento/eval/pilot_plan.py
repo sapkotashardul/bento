@@ -15,13 +15,23 @@ REQUIRED_PINS = (
     "frozen_prompts_sha256",
 )
 
+REQUIRED_READINESS_CHECKS = (
+    "data_validated",
+    "storage_and_protocol_tests_pass",
+    "end_to_end_services_tested",
+    "attestation_verifier_implemented_and_tested",
+    "gcloud_login_verified",
+    "dedicated_service_identity_and_network_plan_ready",
+    "runtime_limit_and_cleanup_script_tested",
+)
+
 
 def summarize(config: dict, root: Path = ROOT) -> dict:
-    if not config["project"] or config["project"].startswith("YOUR_"):
+    if not config.get("project") or str(config["project"]).startswith("YOUR_"):
         raise ValueError("configure_the_intended_project")
-    if config["split"] != "dev" or config["users"] != 5:
+    if config.get("split") != "dev" or config.get("users") != 5:
         raise ValueError("initial_pilot_is_five_development_users")
-    if config["max_simultaneous_gpu_vms"] != 2 or not 0 < config["max_run_hours"] <= 2:
+    if config.get("max_simultaneous_gpu_vms") != 2 or not 0 < config.get("max_run_hours", 0) <= 2:
         raise ValueError("initial_resource_limits")
 
     input_file = root / config["input_file"]
@@ -52,9 +62,26 @@ def summarize(config: dict, root: Path = ROOT) -> dict:
 
     logical_calls = config["users"] * sum(config["max_calls_per_user"].values())
     max_attempts = logical_calls * config["max_attempts_per_call"]
-    blockers = [key for key, ready in config["prelaunch_readiness"].items() if not ready]
-    blockers.extend(key for key in REQUIRED_PINS if not config.get(key))
-    if config["status"] != "ready":
+
+    readiness = config.get("prelaunch_readiness")
+    blockers: list[str] = []
+    if type(readiness) is not dict:
+        blockers.append("invalid_prelaunch_readiness")
+        blockers.extend(REQUIRED_READINESS_CHECKS)
+    else:
+        for key in REQUIRED_READINESS_CHECKS:
+            if readiness.get(key) is not True:
+                blockers.append(key)
+        for key, value in readiness.items():
+            if key not in REQUIRED_READINESS_CHECKS and value is not True:
+                blockers.append(key)
+
+    for key in REQUIRED_PINS:
+        value = config.get(key)
+        if type(value) is not str or not value.strip():
+            blockers.append(key)
+
+    if config.get("status") != "ready":
         blockers.append("launch_status_not_ready")
 
     return {

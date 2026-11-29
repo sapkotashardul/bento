@@ -69,15 +69,26 @@ A blind inspection of 32 hashed development users (`329` prior reviews, Grocery 
 ## 5. Commands
 
 ```bash
-# Run the Health_and_Personal_Care pipeline
-.venv/bin/python -m bento.eval.audit_amazon
-.venv/bin/python -m bento.eval.prepare_candidates
-.venv/bin/python -m bento.eval.validate_data
-
 # Run the DuckDB Health_and_Household audit (requires pre-downloaded files in data/cache/)
 .venv/bin/python -m bento.eval.audit_category \
   --cache data/cache \
   --out results/health-household-audit
+
+# Prepare and validate 20-item comparable candidates from the DuckDB audit
+.venv/bin/python -m bento.eval.prepare_candidates \
+  --duckdb results/health-household-audit/audit.duckdb \
+  --exclude-users results/health-household-audit/development_exclusions.json \
+  --cache data/cache \
+  --data-dir data/health_household \
+  --results-dir results/health_household
+.venv/bin/python -m bento.eval.validate_data \
+  --data-dir data/health_household \
+  --results-dir results/health_household
+
+# Legacy Health_and_Personal_Care pipeline (in-memory streaming for small categories)
+.venv/bin/python -m bento.eval.audit_amazon --substantive-only --max-observations 8
+.venv/bin/python -m bento.eval.prepare_candidates
+.venv/bin/python -m bento.eval.validate_data
 ```
 
 ## 6. Known Limitations
