@@ -35,8 +35,10 @@ are limited to the active, refreshed case and one read per condition. Repeated
 case submissions do not trigger another run. The ordinary app service continues
 to return top IDs from its single authorized view.
 
-The research controller uses ordinary HTTP on localhost in tests. This bulk
-replay does **not** exercise the device's paced multipart-upload path; that path
+The fixture replay uses ordinary HTTP on localhost. The cloud wrapper adds
+attested, authenticated, replay-protected encrypted RPC to these research
+services; its signed-fixture integration test is described in
+[DEPLOYMENT.md](DEPLOYMENT.md). This bulk replay does **not** exercise the device's paced multipart-upload path; that path
 has a separate smoke test and refreshes each committed update. Only the research
 path preserves the once-per-history refresh policy and its corresponding call
 bound. Do not describe their two independent tests as a single attested or
@@ -67,14 +69,18 @@ still count separately, so that process needs a combined 50-logical-call budget.
 These are ceilings, not runtime or dollar predictions. Real model responses can
 hit context, storage or generation limits; such failures must be recorded.
 
+The cloud deployment adds one public warm-up per service: **99 logical calls,
+198 attempts, and 405,504 generated tokens** including startup checks. This
+changes the deployment allowance, not the four experimental conditions.
+
 ## Deployment review still required
 
 | Item | Local evidence / remaining work |
 | --- | --- |
 | Code and data | Freeze a source commit; record input, schema, prompt, tokenizer and transport hashes. Keep labels and private settings out of image/source bundles. |
 | Service separation | Two local processes and disjoint model-stage responsibilities are testable now. This is not two TEEs. |
-| Container/model identity | Build a compatible inference image; pin its digest and model weights/revision. Include model load/startup time in the estimate. No image has been built by this replay. |
-| Attested connections | Integrate authenticated device registration and mutual Builder–Ranker attestation, binding channel keys and software/model identities before releasing sources or view keys. Existing signed-fixture verifier tests do not satisfy real hardware verification. |
+| Container/model identity | Both role images are built and locally inspected; model-file hashes/revision are pinned. Registry manifest digests and actual H100 model loading remain pending. Include download/startup time in the estimate. |
+| Attested connections | Research controller authentication and mutual Builder–Ranker attestation are integrated and tested with signed fixtures. Real hardware verification and production device registration remain pending. |
 | Research access | Use an isolated deployment identity/network and approved research image/config. Never give app credentials the experiment Full GUM capability. |
 | Resource lifetime | Freeze an absolute shutdown deadline, externally enforce it, and test cleanup plus inventory checks. Budget alerts alone do not stop spending. |
 | Costs | Obtain a dated quote for both machines, disk retention, download/startup, idle time, retries and traffic. Measure scheduled dummy I/O rather than treating requested byte counts as billed egress. |

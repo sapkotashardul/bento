@@ -1,0 +1,8 @@
+{
+  "repository": "vllm/vllm-openai",
+  "release": "v0.34.0",
+  "platform": "linux/amd64",
+  "manifest_digest": "sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484",
+  "published": "2026-11-16",
+  "source": "https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags/v0.34.0"
+}

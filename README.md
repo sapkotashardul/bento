@@ -28,6 +28,7 @@ The Builder implements two cross-domain cascade mechanisms:
 | `bento/views.py` | Fixed-capacity, independently encrypted views above the ORAM tree. |
 | `bento/builder.py`, `bento/ranker.py`, `bento/services.py` | Separate service interfaces, authorized view fetch, and validated ID-only ranking responses. |
 | `bento/attestation.py`, `bento/channel_setup.py` | Attestation verifier and profile-bound channel creation; production registration and hardware verification remain pending. |
+| `bento/cloud/`, `deploy/`, `docs/DEPLOYMENT.md` | Attested research RPC, hash-pinned model loading, separate workload images, local controller and review-only cloud command generation. |
 | `schema.dev.json` | Initial development feature vocabulary fixture. |
 | `bento/eval/audit_amazon.py` | Streaming review audit and chronological cutoff selection for Amazon Reviews 2023. |
 | `bento/eval/audit_category.py` | DuckDB-backed full-category overlap and history-depth audit (used for `Health_and_Household`). |
@@ -96,7 +97,9 @@ The local replay now uses one shared ORAM tree across its users. Optional clock-
 
 The four-condition runner also supports a dedicated research Builder and Ranker. It preserves chronological batching and one final view refresh, extracts candidate features once, and returns results to the controller without writing plaintext experiment reports on Builder disk. Research routes require separate credentials and are absent from the public app factories. See [PILOT_REVIEW.md](docs/PILOT_REVIEW.md) for a local fixture replay and the distinction from paced device uploads.
 
-Pending: production container build and model loading, attested session/key-release integration, reconnect/resumption handling, real CPU/GPU attestation, resource cleanup validation, and live-model development/evaluation runs. Service contracts passed both HTTP test-client checks and a two-process localhost smoke test with fictional input; neither demonstrates a TEE. A screenshot observer is not implemented. View/ranking requests remain request-driven, and server response timing is not padded to a fixed release offset.
+The cloud research wrapper now verifies both service attestations before configuration, authenticates the controller using an image-pinned public key, and mutually attests Builder/Ranker peer channels. Replay-protected encrypted RPC wraps the isolated research factories. Model files are hash-checked in trusted-memory scratch space before loading. Signed-fixture tests cover the complete connection and research flow; they do not demonstrate a TEE. See [DEPLOYMENT.md](docs/DEPLOYMENT.md) for image preparation and launch boundaries.
+
+Pending: real CPU/GPU attestation and model loading, production device registration, reconnect/resumption handling, cloud resource cleanup validation, and live-model development/evaluation runs. A screenshot observer is not implemented. Research control traffic and view/ranking requests remain request-driven; server response timing is not padded to a fixed release offset.
 
 Deployment requires two separate confidential services, fresh CPU/GPU attestation bound to channel keys before secret release, approved software/model identities, bounded resource lifetimes, and verified cleanup. Local tests do not demonstrate these deployment properties. The storage clock controls slot release times and access counts; it does not make individual disk operations constant-time or hide CPU/GPU activity, IP addresses, or session boundaries. Deadline/queue failures are explicit observable failure events. Confidential-computing side channels and inference from returned rankings need separate scope statements.
 

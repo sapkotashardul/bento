@@ -1,0 +1,20 @@
+{
+  "model": "Qwen/Qwen3-VL-30B-A3B-Instruct",
+  "served_model_name": "bento-qwen3-vl",
+  "context_limit": 32768,
+  "max_new_tokens": 2048,
+  "max_attempts_per_call": 2,
+  "builder_attempt_budget": 96,
+  "ranker_attempt_budget_including_attacker": 102,
+  "max_reviews_per_batch": 8,
+  "max_batch_tokens": 4096,
+  "storage_interval_seconds": 1,
+  "vllm_args": [
+    "--host", "127.0.0.1", "--port", "8000",
+    "--dtype", "bfloat16", "--max-model-len", "32768",
+    "--max-num-seqs", "1", "--gpu-memory-utilization", "0.90",
+    "--enforce-eager", "--no-enable-log-requests", "--no-enable-log-outputs",
+    "--limit-mm-per-prompt", "{\"image\":0,\"video\":0}",
+    "--no-enable-prefix-caching"
+  ]
+}

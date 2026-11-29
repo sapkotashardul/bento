@@ -149,11 +149,36 @@ The generator is `bento.eval.counterfactuals`; output is `data/counterfactual-v1
 
 Cloud price quotes, account/project identifiers, budget allocation and absolute deadlines belong in ignored `pilot.json` and `LOCAL_RUNBOOK.md`. Model loading, attestation, idle GPU time, retries, disks and cleanup all count toward spending.
 
+## Attested cloud preparation
+
+The cloud wrapper now connects the local controller and isolated research
+services using attestation-bound encrypted sessions. Both services must pass
+verification before configuration. The controller authenticates with an
+image-pinned public key; peer workloads mutually attest before research calls.
+Signed-fixture tests exercise the complete chain, including authorization,
+replays and refusing input after a failed service verification.
+
+The deployment package pins the public vLLM base image and all Qwen model files.
+Model loading verifies hashes into trusted-memory scratch space with swap
+disabled. Separate Python environments preserve the base inference dependencies.
+The workload refuses configuration outside a two-hour deadline or more than five
+selected cases. Two public warm-up calls increase the deployment ceiling to 99
+logical calls / 198 attempts; the experiment itself remains bounded by 97 calls.
+
+Read-only cloud checks and a separately downloaded, checksum-verified CLI support
+preparing exact TDX/runtime commands without changing cloud resources. Details
+and deployment limits are in [DEPLOYMENT.md](DEPLOYMENT.md). Container build and
+inspection evidence belongs in ignored `results/pilot-review-v3/`; none of these
+checks constitutes real GPU attestation or a recommendation-quality result.
+Both role images built locally and passed architecture, entrypoint and launch-
+policy inspection. All 79 host tests pass, and the 13 cloud tests pass inside the
+Builder image with networking disabled. No image was uploaded to a registry.
+
 ## Remaining execution gates
 
-1. Finish the deployment harness: the local padded upload/service/storage integration passes; add production session establishment and lifecycle handling. Pin/build the inference image and model revision. The dedicated research runner now connects separate Builder and Ranker processes with final-refresh semantics; production attested connections and image loading remain pending. Keep evaluator labels on the controller.
+1. Complete final image inspection, resolve immutable registry manifest digests after approved upload, and bind them to the attestation policies. The dedicated research wrapper supports attested connections with final-refresh semantics. Keep evaluator labels on the controller.
 2. Integrate the locally tested attestation-to-channel setup into authenticated HTTP user/session registration and key release. `bento/channel_setup.py` binds the transport profile and ephemeral keys; signed-fixture tests are not successful hardware attestation.
-3. Login and read-only quota/region checks passed; quota does not reserve capacity. Build the dedicated identity/network plan, absolute shutdown deadline and independently tested cleanup commands. The required Confidential Computing API is not enabled and has been left unchanged. Docker's local daemon was not running at the last check.
+3. Login and read-only quota/region checks passed; quota does not reserve capacity. Review the generated dedicated identity/network plan, absolute deletion deadline and cleanup commands. Actual cloud cleanup remains untested. The required Confidential Computing API is not enabled and has been left unchanged.
 4. Produce the final dated two-GPU cost envelope, image digest and exact commands for review, including continuous dummy I/O and queueing delay. Do not enable APIs, provision resources, or call paid inference before explicit approval of that review.
 5. Run five development users, inspect memory/cascades without held-out labels, record actual throughput and complete-system overhead, then revise the full-evaluation estimate. Freeze prompts/schema/batching/attacker settings before the held-out runs.
 

@@ -134,6 +134,9 @@ def summarize(config: dict, root: Path = ROOT) -> dict:
         logical_calls = sum(per_case.values())
     else:
         logical_calls = config["users"] * sum(config["max_calls_per_user"].values())
+    bootstrap = config.get("bootstrap_logical_calls", 0)
+    _number(bootstrap, "bootstrap_logical_calls", integer=True)
+    logical_calls += bootstrap
     max_attempts = logical_calls * config["max_attempts_per_call"]
 
     readiness = config.get("prelaunch_readiness")
@@ -177,6 +180,7 @@ def summarize(config: dict, root: Path = ROOT) -> dict:
         "first_run_allocation_usd": config["allocated_first_run_usd"],
         "authorized_total_usd": config["authorized_total_usd"],
         "logical_call_cap": logical_calls,
+        "bootstrap_logical_calls": bootstrap,
         "attempt_cap_including_retries": max_attempts,
         "generated_token_cap": max_attempts * config["max_new_tokens_per_attempt"],
         "launch_ready": not blockers,
