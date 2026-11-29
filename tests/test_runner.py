@@ -152,3 +152,25 @@ def test_counterfactual_scoring_requires_the_appropriate_direction():
     assert behavior["enum_cascade"]["both_sides_follow_source_change"] == 1
     assert behavior["no_cascade"]["both_sides_follow_source_change"] == 0
     assert report["subgroups"]["useful:enum"]["cases"] == 2
+
+
+def test_failed_cascade_is_not_reported_as_successful_empty_view(tmp_path):
+    class BrokenCascade(FixtureModel):
+        def complete(self, stage, payload):
+            if stage == "cascade":
+                raise RuntimeError("bounded_inference_failed")
+            return super().complete(stage, payload)
+    model = BrokenCascade()
+    schema = FeatureSchema(Path(__file__).parents[1] / "schemas/food-v1.json")
+    case = {"case_id": "alice", "cutoff": 2000,
+            "source_observations": [{"id": "o1", "timestamp": 1000, "rating": 5,
+                "review_title": "", "text": "Recovering from jaw surgery.", "product_title": "fixture"}],
+            "candidates": [{"id": "a", "title": "soup", "description": "soft"}],
+            "task": "rank groceries", "top_k": 1}
+    result = run_case(case, builder_model=model, ranker_model=model, attacker_model=None,
+        schema=schema, count_tokens=lambda s: len(s.split()), directory=tmp_path / "run")
+    nl = result["conditions"]["audited_nl_cascade"]
+    assert nl["ok"] is False and nl["ranking_ok"] is True
+    assert nl["error"] == "view_construction_failed"
+    assert result["conditions"]["no_cascade"]["ok"] is True
+    assert result["view_decisions"][-1]["outcome"] == "invalid_or_failed"

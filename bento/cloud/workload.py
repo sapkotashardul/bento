@@ -6,6 +6,9 @@ controller has authenticated and configured this single-use workload.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+
 from contextlib import contextmanager
 from dataclasses import fields
 import json
@@ -138,6 +141,7 @@ class Workload:
         self.active_case = None
         self.research_results = {}
         self.decoding_changes = []
+        self.debug_retried_attempts = set()
 
     @contextmanager
     def phase(self, name):
@@ -168,7 +172,7 @@ class Workload:
                 records = list(self.model.records)
             value["inference"] = inference_summary(records)
             diagnostic_fields = {"stage", "attempt", "ok", "error", "seconds", "finish_reason",
-                                 "output_mode", "content_chars", "whitespace_chars",
+                                 "output_mode", "max_new_tokens", "prompt_sha256", "content_chars", "whitespace_chars",
                                  "trailing_whitespace_chars", "parseable_json"}
             value["recent_inference_diagnostics"] = [
                 {k: v for k, v in record.items() if k in diagnostic_fields}
@@ -329,15 +333,51 @@ class Workload:
                     if (self.state != "ready" or self.active_case is not None
                             or self.stop.is_set() or time.time() >= self.config["expires_at"]):
                         return response(409, {"error": "service_not_idle"})
-                    if (set(payload) != {"output_mode"} or
-                            type(payload["output_mode"]) is not str or
-                            payload["output_mode"] not in {"compact_json", "json_object", "plain_json"}
+                    stages = {"propose", "revise", "direct", "enum", "cascade", "audit", "rank", "attacker", "features"}
+                    if (not payload or not set(payload) <= {"output_mode", "max_new_tokens", "prompt_overrides"}
                             or len(self.decoding_changes) >= 16):
                         return response(422, {"error": "invalid_decoding_options"})
-                    self.model.output_mode = payload["output_mode"]
-                    self.decoding_changes.append({"output_mode": payload["output_mode"],
-                                                  "changed_at": time.time()})
+                    mode = payload.get("output_mode", getattr(self.model, "output_mode", "compact_json"))
+                    tokens = payload.get("max_new_tokens", getattr(self.model, "max_new_tokens", 2048))
+                    prompts = payload.get("prompt_overrides", {})
+                    if (type(mode) is not str or mode not in {"compact_json", "json_object", "plain_json", "typed_json"}
+                            or type(tokens) is not int or not 128 <= tokens <= 4096
+                            or type(prompts) is not dict or not set(prompts) <= stages
+                            or any(type(v) is not str or not 1 <= len(v) <= 16000 for v in prompts.values())):
+                        return response(422, {"error": "invalid_decoding_options"})
+                    self.model.output_mode, self.model.max_new_tokens = mode, tokens
+                    if not hasattr(self.model, "prompt_overrides"):
+                        self.model.prompt_overrides = {}
+                    self.model.prompt_overrides.update(prompts)
+                    self.decoding_changes.append({"output_mode": mode, "max_new_tokens": tokens,
+                        "prompt_sha256": {k: hashlib.sha256(v.encode()).hexdigest() for k,v in self.model.prompt_overrides.items()},
+                        "changed_at": time.time()})
                     return response(200, self.decoding_changes[-1])
+            if path == "/debug/last-failure":
+                if not self.model or payload:
+                    return response(422, {"error": "invalid_debug_request"})
+                with self.model.lock:
+                    return response(200, {"failure": getattr(self.model, "last_failed_response", None)})
+            if path == "/debug/retry-last-failure":
+                with self.lock:
+                    if (self.state != "ready" or self.active_case is not None or self.stop.is_set()
+                            or time.time() >= self.config["expires_at"]):
+                        return response(409, {"error": "service_not_idle"})
+                    failed = getattr(self.model, "last_failed_request", None)
+                    if (not failed or set(payload) != {"attempt"} or type(payload["attempt"]) is not int
+                            or payload["attempt"] != failed["attempt"] or payload["attempt"] in self.debug_retried_attempts):
+                        return response(409, {"error": "failure_not_available_for_retry"})
+                    self.debug_retried_attempts.add(payload["attempt"])
+                    self.active_case = "__diagnostic_retry__"
+                try:
+                    value = await asyncio.to_thread(self.model.complete, failed["stage"], failed["payload"])
+                    return response(200, {"ok": True, "stage": failed["stage"], "value": value,
+                        "scope": "Diagnostic only; does not rewrite completed experiment results."})
+                except Exception as exc:
+                    return response(200, {"ok": False, "error": type(exc).__name__})
+                finally:
+                    with self.lock:
+                        self.active_case = None
             if path == "/research/result" and self.role == "builder":
                 with self.lock:
                     if (not self.config or set(payload) != {"case_id"}

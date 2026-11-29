@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 import json
+import hashlib
 from pathlib import Path
 import time
 import threading
@@ -74,9 +75,12 @@ class HttpJsonModel:
         self.tokenizer, self.context_limit = tokenizer, context_limit
         self.attempts = 0
         self.records = []
-        if output_mode not in {"compact_json", "json_object", "plain_json"}:
+        if output_mode not in {"compact_json", "json_object", "plain_json", "typed_json"}:
             raise ValueError("output_mode")
         self.output_mode = output_mode
+        self.prompt_overrides = {}
+        self.last_failed_request = None
+        self.last_failed_response = None
         self.lock = threading.Lock()
 
     def complete(self, stage, payload):
@@ -92,7 +96,7 @@ class HttpJsonModel:
             "features",
         }:
             raise ValueError("unknown_inference_stage")
-        prompt = (self.prompts_dir / f"{stage}.txt").read_text()
+        prompt = self.prompt_overrides.get(stage) or (self.prompts_dir / f"{stage}.txt").read_text()
         if self.tokenizer is None:
             raise ValueError("live_token_budget_requires_pinned_tokenizer")
         tokens = self.tokenizer.count(self.tokenizer.chat(prompt, payload))
@@ -103,8 +107,21 @@ class HttpJsonModel:
             {"structured_outputs": {"json_object": True, "disable_any_whitespace": True}}
             if mode == "compact_json" else
             {"response_format": {"type": "json_object"}}
-            if mode == "json_object" else {}
+            if mode in {"json_object", "typed_json"} else {}
         )
+        if mode == "typed_json" and stage in {"cascade", "direct"}:
+            parents = sorted({p["id"] for p in payload.get("propositions", [])})
+            parent_schema = {"type": "string"}
+            if parents:
+                parent_schema["enum"] = parents
+            schema = {"type": "object", "required": ["entries"], "additionalProperties": False,
+                "properties": {"entries": {"type": "array", "maxItems": 64,
+                    "items": {"type": "object", "required": ["text", "parents"], "additionalProperties": False,
+                        "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 2048},
+                            "parents": {"type": "array", "minItems": 1, "maxItems": max(1, len(parents)),
+                                        "items": parent_schema}}}}}}
+            decoding = {"response_format": {"type": "json_schema", "json_schema": {
+                "name": "bento_view_entries", "strict": True, "schema": schema}}}
         error = None
         for _ in range(self.max_attempts):
             with self.lock:
@@ -114,7 +131,9 @@ class HttpJsonModel:
                 attempt = self.attempts
             start = time.monotonic()
             record = {"stage": stage, "input_tokens": tokens, "attempt": attempt,
-                      "output_mode": mode}
+                      "output_mode": mode, "max_new_tokens": self.max_new_tokens,
+                      "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
+            content = ""
             try:
                 response = self.client.post(
                     self.endpoint,
@@ -153,6 +172,15 @@ class HttpJsonModel:
             except Exception as exc:
                 error = exc
                 record.update(ok=False, error=type(exc).__name__)
+                with self.lock:
+                    self.last_failed_request = {"stage": stage, "payload": json.loads(wire_json(payload)), "attempt": attempt}
+                    self.last_failed_response = {"stage": stage, "attempt": attempt,
+                        "finish_reason": record.get("finish_reason"), "content": content[:16384],
+                        "truncated_diagnostic": len(content) > 16384}
+                # A deterministic truncated completion will repeat unchanged.
+                # Let the caller repair the request instead of replaying it.
+                if record.get("finish_reason") == "length":
+                    break
             finally:
                 record["seconds"] = time.monotonic() - start
                 with self.lock:

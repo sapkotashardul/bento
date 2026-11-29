@@ -27,7 +27,9 @@
     "--no-enable-log-outputs",
     "--limit-mm-per-prompt",
     "{\"image\":0,\"video\":0}",
-    "--no-enable-prefix-caching"
+    "--no-enable-prefix-caching",
+    "--structured-outputs-config",
+    "{\"backend\":\"xgrammar\",\"disable_any_whitespace\":true}"
   ],
   "request_timeout_seconds": 300
 }

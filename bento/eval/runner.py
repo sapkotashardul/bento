@@ -183,7 +183,8 @@ def run_case(
                 )
         result["seconds"]["memory"] = time.monotonic() - started
         start = time.monotonic()
-        builder.refresh(user, case["cutoff"])
+        refreshed = builder.refresh(user, case["cutoff"])
+        result["view_decisions"] = refreshed["view_decisions"]
         result["seconds"]["views"] = time.monotonic() - start
         # Source-only view construction is complete before candidates are used.
         if remote_ranking is None:
@@ -208,6 +209,13 @@ def run_case(
                 {key: case[key] for key in ("case_id", "candidates", "task", "top_k")}
             )
         result.update(ranked_results)
+        for mode, condition in (("enum", "enum_cascade"), ("nl", "audited_nl_cascade")):
+            decisions = [d for d in result["view_decisions"] if d["mode"] == mode]
+            failed = bool(decisions and decisions[-1]["outcome"] == "invalid_or_failed")
+            result["conditions"][condition]["view_construction_ok"] = not failed
+            if failed:
+                result["conditions"][condition]["ranking_ok"] = result["conditions"][condition]["ok"]
+                result["conditions"][condition].update(ok=False, error="view_construction_failed")
     except Exception as exc:
         result["errors"].append(type(exc).__name__)
         for condition in CONDITIONS:

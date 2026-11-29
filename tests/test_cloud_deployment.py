@@ -281,6 +281,9 @@ def test_decoding_controls_require_idle_controller_and_preserve_expiry(tmp_path)
     assert call("controller", {"output_mode": "plain_json"}) == 409
     w.active_case = None
     assert call("controller", {"output_mode": []}) == 422
+    for bad in (0, 4097, True, "2048"):
+        assert call("controller", {"max_new_tokens": bad}) == 422
+    assert call("controller", {"prompt_overrides": {"unknown": "x"}}) == 422
     assert call("controller", {"output_mode": "plain_json"}) == 200
     assert w.model.output_mode == "plain_json" and len(w.decoding_changes) == 1
     w.config["expires_at"] = time.time() - 1

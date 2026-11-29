@@ -102,7 +102,8 @@ class Builder:
                 else:
                     self.dirty.add(user)
             return {"changed": changed, "view_refreshed": refresh,
-                    "update_counts": dict(memory.last_update_counts)}
+                    "update_counts": dict(memory.last_update_counts),
+                    "view_decisions": lineage["decisions"] if refresh else []}
 
     def refresh(self, user, as_of):
         return self.ingest(user, [], refresh=True, as_of=as_of)

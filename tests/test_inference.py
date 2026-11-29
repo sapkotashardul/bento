@@ -76,10 +76,13 @@ def test_timeout_and_truncation_diagnostics(monkeypatch):
     monkeypatch.setattr(httpx, "Client", client_factory)
     model = HttpJsonModel("http://localhost/v1", "fixture",
                          Path(__file__).resolve().parents[1] / "prompts",
-                         live=True, tokenizer=Tokenizer(), max_attempts=1)
+                         live=True, tokenizer=Tokenizer(), max_attempts=2)
     assert settings["timeout"] == 300
     with pytest.raises(RuntimeError, match="bounded_inference_failed"):
         model.complete("cascade", {})
+    assert len(model.records) == 1  # No identical retry of deterministic truncation.
+    assert model.last_failed_response["content"] == "{}"
+    assert "content" not in model.records[0]
     assert model.records[0]["finish_reason"] == "length"
     assert model.records[0]["parseable_json"] is True
     assert model.records[0]["output_mode"] == "compact_json"
@@ -116,4 +119,11 @@ def test_compact_json_request_has_bounded_whitespace(monkeypatch):
     model.complete("cascade", {})
     assert "structured_outputs" not in captured[1] and "response_format" not in captured[1]
     assert [r["output_mode"] for r in model.records] == ["compact_json", "plain_json"]
+    model.output_mode = "typed_json"
+    model.complete("cascade", {"propositions": [{"id": "p000001"}]})
+    spec = captured[2]["response_format"]["json_schema"]["schema"]
+    assert spec["required"] == ["entries"] and spec["additionalProperties"] is False
+    item = spec["properties"]["entries"]["items"]
+    assert item["required"] == ["text", "parents"] and item["additionalProperties"] is False
+    assert item["properties"]["parents"]["items"]["enum"] == ["p000001"]
     model.close()
