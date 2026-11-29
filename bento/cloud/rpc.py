@@ -96,7 +96,7 @@ class Session:
 
 
 class RpcServer:
-    def __init__(self, role, controller_public, *, audience, dispatch, max_sessions=32):
+    def __init__(self, role, controller_public, *, audience, dispatch, max_sessions=64):
         if role not in {"builder", "ranker"}:
             raise ValueError("rpc_role")
         self.role, self.audience, self.dispatch = role, audience, dispatch
@@ -130,7 +130,7 @@ class RpcServer:
             if value["kind"] == "peer" and self.peer_policy is None:
                 raise ValueError("peer_not_configured")
             if (
-                len(self.pending) >= 4
+                len(self.pending) >= 16
                 or len(self.sessions) + len(self.pending) >= self.max_sessions
             ):
                 raise ValueError("rpc_session_limit")
@@ -183,7 +183,7 @@ class RpcServer:
                 role=principal,
                 profile_digest=profile(kind),
             )
-        session = Session(principal, receiver, sender, time.monotonic() + 7200)
+        session = Session(principal, receiver, sender, time.monotonic() + 14400)
         with self.lock:
             self.sessions[ident] = session
         return sender.seal("finish", {"ok": True, "session": ident})
@@ -277,7 +277,7 @@ class AttestedClient:
             raise ValueError("rpc_url")
         self.url, self.server_role, self.policy = url.rstrip("/"), server_role, policy
         self.controller_key, self.workload_role = controller_key, workload_role
-        if type(request_timeout) not in (int, float) or not 0 < request_timeout <= 7200:
+        if type(request_timeout) not in (int, float) or not 0 < request_timeout <= 14400:
             raise ValueError("rpc_timeout")
         self.client = client or httpx.Client(timeout=request_timeout)
         self.owns_client = client is None
@@ -392,7 +392,7 @@ class AttestedClient:
                 raw = self.sender.seal("rpc", {"path": path, "payload": payload})
                 response = self._send(
                     "control"
-                    if path in {"/configure", "/status", "/metrics", "/shutdown"}
+                    if path in {"/configure", "/session/reconfigure", "/status", "/metrics", "/shutdown"}
                     else "research",
                     "/rpc/" + self.ident,
                     content=raw,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+import contextvars
 import json
 from pathlib import Path
 from statistics import mean
@@ -13,7 +14,7 @@ from bento.batching import chronological_batches, wire_json
 from bento.cascades import CONDITIONS
 from bento.eval.metrics import paired_bootstrap, ranking_metrics
 from bento.eval.runtime import SharedRuntime
-from bento.inference import ScriptedModel
+from bento.inference import CURRENT_CASE_ID, ScriptedModel
 from bento.ranker import Ranker, extract_candidate_features
 
 
@@ -88,7 +89,12 @@ def rank_conditions(
 
     if not isinstance(ranker_model, ScriptedModel) and len(fetched) > 1:
         with ThreadPoolExecutor(max_workers=len(fetched)) as pool:
-            for condition, record in pool.map(_rank_one, fetched.items()):
+            futures = [
+                pool.submit(contextvars.copy_context().run, _rank_one, item)
+                for item in fetched.items()
+            ]
+            for fut in futures:
+                condition, record = fut.result()
                 result["conditions"][condition] = record
     else:
         for item in fetched.items():
@@ -118,7 +124,11 @@ def rank_conditions(
 
         if not isinstance(attacker_model, ScriptedModel) and len(attack_tasks) > 1:
             with ThreadPoolExecutor(max_workers=len(attack_tasks)) as pool:
-                outcomes = list(pool.map(_attack_one, attack_tasks))
+                futures = [
+                    pool.submit(contextvars.copy_context().run, _attack_one, task)
+                    for task in attack_tasks
+                ]
+                outcomes = [fut.result() for fut in futures]
         else:
             outcomes = [_attack_one(task) for task in attack_tasks]
 
@@ -145,6 +155,7 @@ def run_case(
     shared_runtime=None,
     remote_ranking=None,
     persist_result=True,
+    allow_concurrent=False,
 ):
     if model_mode not in {"fixture", "live"}:
         raise ValueError("model_mode")
@@ -170,14 +181,21 @@ def run_case(
         or user not in runtime.users
     ):
         raise ValueError("shared_runtime_configuration")
-    if not runtime.case_lock.acquire(blocking=False):
-        raise ValueError("sequential_case_execution_required")
-    if user in runtime.started_cases:
-        runtime.case_lock.release()
-        raise ValueError("case_already_started")
-    runtime.started_cases.add(user)
+    if allow_concurrent:
+        with runtime.case_lock:
+            if user in runtime.started_cases:
+                raise ValueError("case_already_started")
+            runtime.started_cases.add(user)
+    else:
+        if not runtime.case_lock.acquire(blocking=False):
+            raise ValueError("sequential_case_execution_required")
+        if user in runtime.started_cases:
+            runtime.case_lock.release()
+            raise ValueError("case_already_started")
+        runtime.started_cases.add(user)
     builder, store = runtime.builder, runtime.store
     before_storage = runtime.snapshot()
+    case_token = CURRENT_CASE_ID.set(user)
     result = {
         "case_id": case["case_id"],
         "pair_id": case.get("pair_id"),
@@ -258,21 +276,24 @@ def run_case(
                 condition, {"ok": False, "error": "case_failed"}
             )
     finally:
+        CURRENT_CASE_ID.reset(case_token)
         result["inference_attempts"] = result.pop("remote_inference_attempts", []) + [
             {"client_role": role, **record}
             for role, model, offset in clients.values()
             for record in model.records[offset:]
+            if not allow_concurrent or record.get("case_id") in (None, user)
         ]
         result["seconds"]["total"] = time.monotonic() - started
-        if user in builder.memory:
-            record = store.records[(user, "__memory__")]
-            result["memory_storage"] = {
-                "serialized_bytes": len(
-                    wire_json(builder.memory[user].snapshot()).encode()
-                ),
-                "json_capacity_bytes": len(record["addresses"]) * store.chunk_bytes - 8,
-                "model_mode": model_mode,
-            }
+        with builder.lock:
+            if user in builder.memory:
+                record = store.records[(user, "__memory__")]
+                result["memory_storage"] = {
+                    "serialized_bytes": len(
+                        wire_json(builder.memory[user].snapshot()).encode()
+                    ),
+                    "json_capacity_bytes": len(record["addresses"]) * store.chunk_bytes - 8,
+                    "model_mode": model_mode,
+                }
         try:
             after_storage = runtime.snapshot()
             result["storage"] = {
@@ -292,10 +313,12 @@ def run_case(
                     )
                 },
                 "shared_users": len(runtime.users),
+                "concurrent_mode": allow_concurrent,
                 "scope": "Case access/I/O deltas include scheduled dummy work during this case. disk_bytes and max_stash describe the shared tree, not an additive per-case allocation. All four research conditions are stored together.",
             }
         finally:
-            runtime.case_lock.release()
+            if not allow_concurrent:
+                runtime.case_lock.release()
             if shared_runtime is None:
                 runtime.close()
     if persist_result:

@@ -161,4 +161,36 @@ def test_compact_json_request_has_bounded_whitespace(monkeypatch):
     assert att_spec["properties"]["guesses"]["maxItems"] == 5
     assert "minItems" not in att_spec["properties"]["guesses"]
     assert captured[5]["presence_penalty"] == 0.8
+
+    model.complete("propose", {"observations": [{"id": "o1"}]})
+    prop_spec = captured[6]["response_format"]["json_schema"]["schema"]
+    assert prop_spec["required"] == ["propositions"]
+    prop_item = prop_spec["properties"]["propositions"]["items"]
+    assert prop_item["properties"]["evidence_ids"]["items"]["enum"] == ["o1"]
+    assert prop_item["properties"]["kind"]["enum"] == ["fact", "inference"]
+
+    model.complete(
+        "revise",
+        {"observations": [{"id": "o1"}, {"id": "o2"}], "existing": [{"id": "p000000"}]},
+    )
+    rev_spec = captured[7]["response_format"]["json_schema"]["schema"]
+    assert rev_spec["required"] == ["operations"]
+    branches = rev_spec["properties"]["operations"]["items"]["anyOf"]
+    assert len(branches) == 3
+    assert branches[0]["properties"]["action"]["enum"] == ["add"]
+    assert branches[0]["properties"]["id"]["type"] == "null"
+    assert branches[1]["properties"]["id"]["enum"] == ["p000000"]
+    assert branches[2]["properties"]["proposition"]["type"] == "null"
+
+    model.complete(
+        "features",
+        {"candidates": [{"id": "g00"}, {"id": "g01"}], "schema": {"diet.vegan": {}}},
+    )
+    feat_spec = captured[8]["response_format"]["json_schema"]["schema"]
+    assert feat_spec["properties"]["features"]["required"] == ["g00", "g01"]
+    assert feat_spec["properties"]["features"]["properties"]["g00"]["items"]["enum"] == ["diet.vegan"]
+
+    model.complete("audit", {"target": "Food", "view": []})
+    audit_spec = captured[9]["response_format"]["json_schema"]["schema"]
+    assert audit_spec["required"] == ["allow", "reason", "inferred_other_domain_facts"]
     model.close()

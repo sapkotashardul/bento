@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
+import queue
 
 from contextlib import contextmanager
 from dataclasses import fields
@@ -65,24 +67,39 @@ def parse_policy(value):
 
 
 def validate_config(value):
-    if type(value) is not dict or set(value) != {
+    required = {
         "run_id",
         "expires_at",
         "case_ids",
         "peer_url",
         "peer_policy",
         "view_key",
-    }:
+    }
+    optional = {"max_concurrency", "storage_interval_seconds"}
+    if type(value) is not dict or not (required <= set(value) <= required | optional):
         raise ValueError("workload_config")
     if (
         type(value["expires_at"]) is not int
-        or not time.time() + 30 < value["expires_at"] <= time.time() + 7200
+        or not time.time() + 30 < value["expires_at"] <= time.time() + 14400
         or type(value["case_ids"]) is not list
-        or not 1 <= len(value["case_ids"]) <= 5
+        or not 1 <= len(value["case_ids"]) <= 256
         or any(type(x) is not str or not 1 <= len(x) <= 128 for x in value["case_ids"])
         or len(set(value["case_ids"])) != len(value["case_ids"])
     ):
         raise ValueError("workload_limits")
+    if "max_concurrency" in value and (
+        type(value["max_concurrency"]) is not int
+        or not 1 <= value["max_concurrency"] <= 12
+    ):
+        raise ValueError("workload_concurrency")
+    if "storage_interval_seconds" in value:
+        interval = value["storage_interval_seconds"]
+        if interval is not None and (
+            type(interval) not in (int, float)
+            or not math.isfinite(interval)
+            or not 0 < interval <= 60
+        ):
+            raise ValueError("workload_storage_interval")
     if type(value["run_id"]) is not str or len(value["run_id"]) != 32:
         raise ValueError("run_id")
     bytes.fromhex(value["run_id"])
@@ -113,8 +130,78 @@ class LazyPeer:
                 self.client.connect()
             return self.client.post(path, payload)
 
+    def snapshot(self):
+        return self.client.measurements.snapshot()
+
     def close(self):
         self.client.close()
+
+
+class LazyPeerPool:
+    def __init__(self, url, role, policy, max_size):
+        self.url, self.role, self.policy, self.max_size = url, role, policy, max_size
+        self.pool = queue.Queue()
+        self.clients = []
+        self.lock = threading.Lock()
+
+    def _acquire(self):
+        try:
+            return self.pool.get_nowait()
+        except queue.Empty:
+            pass
+        with self.lock:
+            if len(self.clients) < self.max_size:
+                c = AttestedClient(
+                    self.url,
+                    server_role=("ranker" if self.role == "builder" else "builder"),
+                    policy=self.policy,
+                    workload_role=self.role,
+                )
+                c.connect()
+                self.clients.append(c)
+                return c
+        return self.pool.get()
+
+    def post(self, path, payload):
+        c = self._acquire()
+        try:
+            return c.post(path, payload)
+        finally:
+            if not c.failed:
+                self.pool.put(c)
+            else:
+                c.close()
+                with self.lock:
+                    if c in self.clients:
+                        self.clients.remove(c)
+
+    def snapshot(self):
+        with self.lock:
+            snaps = [c.measurements.snapshot() for c in self.clients]
+        if not snaps:
+            return {"pool_sessions": 0, "phases": {}}
+        phases = {}
+        for snap in snaps:
+            for phase, row in snap.get("phases", {}).items():
+                agg = phases.setdefault(
+                    phase,
+                    {
+                        "requests": 0,
+                        "request_body_bytes": 0,
+                        "response_body_bytes": 0,
+                        "missing_responses": 0,
+                    },
+                )
+                for k in agg:
+                    agg[k] += row.get(k, 0)
+        return {"pool_sessions": len(snaps), "phases": phases}
+
+    def close(self):
+        with self.lock:
+            clients = list(self.clients)
+            self.clients.clear()
+        for c in clients:
+            c.close()
 
 
 class Workload:
@@ -138,10 +225,23 @@ class Workload:
         self.server = None
         self.phase_seconds = {}
         self.ready_at = None
-        self.active_case = None
+        self.active_cases = set()
         self.research_results = {}
         self.decoding_changes = []
         self.debug_retried_attempts = set()
+        self._schema = self._tokenizer = self._settings = None
+
+    @property
+    def active_case(self):
+        with self.lock:
+            return next(iter(self.active_cases), None)
+
+    @active_case.setter
+    def active_case(self, value):
+        with self.lock:
+            self.active_cases.clear()
+            if value is not None:
+                self.active_cases.add(value)
 
     @contextmanager
     def phase(self, name):
@@ -179,7 +279,11 @@ class Workload:
                 for record in records[-12:]
             ]
         if self.peer is not None:
-            value["outbound_peer_rpc"] = self.peer.client.measurements.snapshot()
+            value["outbound_peer_rpc"] = (
+                self.peer.snapshot()
+                if hasattr(self.peer, "snapshot")
+                else self.peer.client.measurements.snapshot()
+            )
         if self.runtime is not None:
             value["shared_storage"] = self.runtime.snapshot()
         return value
@@ -279,13 +383,28 @@ class Workload:
                 self.state, self.error = "failed", type(exc).__name__
 
     def install_services(self, schema, tokenizer, settings):
-        self.peer = LazyPeer(
-            self.config["peer_url"],
-            self.role,
-            parse_policy(self.config["peer_policy"]),
-        )
+        self._schema, self._tokenizer, self._settings = schema, tokenizer, settings
+        max_concurrency = self.config.get("max_concurrency", 1)
+        if self.role == "builder" and max_concurrency > 1:
+            self.peer = LazyPeerPool(
+                self.config["peer_url"],
+                self.role,
+                parse_policy(self.config["peer_policy"]),
+                max_concurrency,
+            )
+        else:
+            self.peer = LazyPeer(
+                self.config["peer_url"],
+                self.role,
+                parse_policy(self.config["peer_policy"]),
+            )
         frames = TransportProfile.load(self.root / "config/transport-v2.json").channel(
             "view", bytes.fromhex(self.config["view_key"]), self.config["run_id"]
+        )
+        storage_interval = (
+            self.config["storage_interval_seconds"]
+            if "storage_interval_seconds" in self.config
+            else settings["storage_interval_seconds"]
         )
         if self.role == "builder":
             self.runtime = SharedRuntime(
@@ -293,7 +412,7 @@ class Workload:
                 path=self.state_path,
                 model=self.model,
                 schema=schema,
-                storage_interval=settings["storage_interval_seconds"],
+                storage_interval=storage_interval,
             )
             self.inner = create_research_builder_app(
                 self.runtime,
@@ -309,6 +428,7 @@ class Workload:
                 max_batch_tokens=settings["max_batch_tokens"],
                 model_mode="live",
                 enabled=True,
+                max_concurrency=max_concurrency,
             )
         else:
             self.inner = create_research_ranker_app(
@@ -319,10 +439,43 @@ class Workload:
                 attacker_model=self.model,
                 schema=schema,
                 enabled=True,
+                max_concurrency=max_concurrency,
             )
         with self.lock:
             self.ready_at = time.monotonic()
             self.state = "ready"
+
+    def reconfigure(self, value):
+        value = validate_config(value)
+        with self.lock:
+            if (
+                self.state != "ready"
+                or self.active_cases
+                or self.stop.is_set()
+                or self._schema is None
+            ):
+                raise RuntimeError("service_not_idle")
+            self.state = "reconfiguring"
+        try:
+            if self.runtime is not None:
+                self.runtime.close()
+                self.runtime = None
+            if self.role == "builder":
+                self.state_path.unlink(missing_ok=True)
+            if self.peer is not None:
+                self.peer.close()
+                self.peer = None
+            with self.rpc.lock:
+                self.rpc.peer_policy = parse_policy(value["peer_policy"])
+            with self.lock:
+                self.config = value
+                self.research_results.clear()
+                self.debug_retried_attempts.clear()
+            self.install_services(self._schema, self._tokenizer, self._settings)
+        except Exception as exc:
+            with self.lock:
+                self.state, self.error = "failed", type(exc).__name__
+            raise
 
     async def dispatch(self, principal, path, payload):
         def response(status, value):
@@ -387,7 +540,23 @@ class Workload:
                     ident = payload["case_id"]
                     if ident in self.research_results:
                         return response(200, {"state": "completed", **self.research_results[ident]})
-                    return response(202, {"state": "running" if self.active_case == ident else "not_started"})
+                    return response(202, {"state": "running" if ident in self.active_cases else "not_started"})
+            if path == "/session/reconfigure":
+                try:
+                    await asyncio.to_thread(self.reconfigure, payload)
+                    return response(
+                        200,
+                        {
+                            "state": self.state,
+                            "run_id": self.config["run_id"],
+                            "cases": len(self.config["case_ids"]),
+                            "max_concurrency": self.config.get("max_concurrency", 1),
+                        },
+                    )
+                except RuntimeError:
+                    return response(409, {"error": "service_not_idle"})
+                except (ValueError, KeyError, TypeError):
+                    return response(422, {"error": "configuration_rejected"})
             if path == "/configure":
                 try:
                     self.configure(payload)
@@ -432,14 +601,18 @@ class Workload:
             else self.local_peer_token
         )
         is_case = path in {"/research/run", "/research/rank"}
+        case_id = payload.get("case_id") if is_case else None
         if is_case:
             with self.lock:
-                if self.active_case is not None:
+                limit = self.config.get("max_concurrency", 1)
+                if len(self.active_cases) >= limit or case_id in self.active_cases:
                     return response(409, {"error": "research_case_in_progress"})
-                self.active_case = payload.get("case_id")
+                self.active_cases.add(case_id)
         try:
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=self.inner), base_url="http://internal"
+                transport=httpx.ASGITransport(app=self.inner),
+                base_url="http://internal",
+                timeout=None,
             ) as client:
                 result = await client.post(
                     path, json=payload, headers={"Authorization": f"Bearer {token}"}
@@ -452,14 +625,14 @@ class Workload:
         finally:
             if is_case:
                 with self.lock:
-                    self.active_case = None
+                    self.active_cases.discard(case_id)
 
     def watch(self):
         while not self.stop.wait(1):
             deadline = self.config["expires_at"] if self.config else None
             if (
                 deadline and time.time() >= deadline
-            ) or time.monotonic() - self.created >= 7200:
+            ) or time.monotonic() - self.created >= 14400:
                 self.stop.set()
         if self.server:
             self.server.should_exit = True

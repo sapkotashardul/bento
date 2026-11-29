@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+import contextvars
 import json
 import hashlib
 from pathlib import Path
@@ -11,6 +12,48 @@ import threading
 from urllib.parse import urlparse
 
 from bento.batching import wire_json
+
+CURRENT_CASE_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "bento_current_case_id", default=None
+)
+
+PROPOSITION_DOMAINS = [
+    "Food",
+    "Health",
+    "Home",
+    "Career",
+    "Finance",
+    "Travel",
+    "Learning",
+    "Shopping",
+    "Other",
+]
+
+
+def _proposition_schema(obs_ids):
+    return {
+        "type": "object",
+        "required": ["text", "subject", "domains", "kind", "evidence_ids", "valid_until"],
+        "additionalProperties": False,
+        "properties": {
+            "text": {"type": "string", "minLength": 1, "maxLength": 512},
+            "subject": {"type": "string", "minLength": 1, "maxLength": 80},
+            "domains": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {"type": "string", "enum": PROPOSITION_DOMAINS},
+            },
+            "kind": {"type": "string", "enum": ["fact", "inference"]},
+            "evidence_ids": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": max(1, min(16, len(obs_ids))) if obs_ids else 16,
+                "items": {"type": "string", **({"enum": obs_ids} if obs_ids else {})},
+            },
+            "valid_until": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        },
+    }
 
 
 class ScriptedModel:
@@ -110,7 +153,143 @@ class HttpJsonModel:
             {"response_format": {"type": "json_object"}}
             if mode in {"json_object", "typed_json"} else {}
         )
-        if mode == "typed_json" and stage in {"cascade", "direct"}:
+        if mode == "typed_json" and stage == "propose":
+            obs_ids = sorted(
+                {o["id"] for o in payload.get("observations", []) if isinstance(o, dict) and "id" in o}
+            )
+            schema = {
+                "type": "object",
+                "required": ["propositions"],
+                "additionalProperties": False,
+                "properties": {
+                    "propositions": {
+                        "type": "array",
+                        "maxItems": 24,
+                        "items": _proposition_schema(obs_ids),
+                    }
+                },
+            }
+            decoding = {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "bento_propose", "strict": True, "schema": schema},
+                }
+            }
+        elif mode == "typed_json" and stage == "revise":
+            obs_ids = sorted(
+                {o["id"] for o in payload.get("observations", []) if isinstance(o, dict) and "id" in o}
+            )
+            existing_ids = sorted(
+                {p["id"] for p in payload.get("existing", []) if isinstance(p, dict) and "id" in p}
+            )
+            prop_schema = _proposition_schema(obs_ids)
+            op_branches = [
+                {
+                    "type": "object",
+                    "required": ["action", "id", "proposition"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "action": {"type": "string", "enum": ["add"]},
+                        "id": {"type": "null"},
+                        "proposition": prop_schema,
+                    },
+                }
+            ]
+            if existing_ids:
+                op_branches.extend(
+                    [
+                        {
+                            "type": "object",
+                            "required": ["action", "id", "proposition"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "action": {"type": "string", "enum": ["revise", "confirm"]},
+                                "id": {"type": "string", "enum": existing_ids},
+                                "proposition": prop_schema,
+                            },
+                        },
+                        {
+                            "type": "object",
+                            "required": ["action", "id", "proposition"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "action": {"type": "string", "enum": ["supersede"]},
+                                "id": {"type": "string", "enum": existing_ids},
+                                "proposition": {"type": "null"},
+                            },
+                        },
+                    ]
+                )
+            schema = {
+                "type": "object",
+                "required": ["operations"],
+                "additionalProperties": False,
+                "properties": {
+                    "operations": {
+                        "type": "array",
+                        "maxItems": 24,
+                        "items": {"anyOf": op_branches},
+                    }
+                },
+            }
+            decoding = {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "bento_revise", "strict": True, "schema": schema},
+                }
+            }
+        elif mode == "typed_json" and stage == "features":
+            cids = [c["id"] for c in payload.get("candidates", []) if isinstance(c, dict) and "id" in c]
+            feat_names = sorted(payload.get("schema", {}))
+            if cids and feat_names:
+                schema = {
+                    "type": "object",
+                    "required": ["features"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "features": {
+                            "type": "object",
+                            "required": cids,
+                            "additionalProperties": False,
+                            "properties": {
+                                cid: {
+                                    "type": "array",
+                                    "maxItems": min(16, len(feat_names)),
+                                    "items": {"type": "string", "enum": feat_names},
+                                }
+                                for cid in cids
+                            },
+                        }
+                    },
+                }
+                decoding = {
+                    "response_format": {
+                        "type": "json_schema",
+                        "json_schema": {"name": "bento_candidate_features", "strict": True, "schema": schema},
+                    }
+                }
+        elif mode == "typed_json" and stage == "audit":
+            schema = {
+                "type": "object",
+                "required": ["allow", "reason", "inferred_other_domain_facts"],
+                "additionalProperties": False,
+                "properties": {
+                    "allow": {"type": "boolean"},
+                    "reason": {"type": "string", "minLength": 1, "maxLength": 512},
+                    "inferred_other_domain_facts": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "items": {"type": "string", "minLength": 1, "maxLength": 256},
+                    },
+                },
+            }
+            decoding = {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "bento_audit", "strict": True, "schema": schema},
+                }
+            }
+        elif mode == "typed_json" and stage in {"cascade", "direct"}:
             parents = sorted({p["id"] for p in payload.get("propositions", [])})
             parent_schema = {"type": "string"}
             if parents:
@@ -248,6 +427,9 @@ class HttpJsonModel:
             record = {"stage": stage, "input_tokens": tokens, "attempt": attempt,
                       "output_mode": mode, "max_new_tokens": self.max_new_tokens,
                       "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
+            active_case = CURRENT_CASE_ID.get()
+            if active_case is not None:
+                record["case_id"] = active_case
             content = ""
             try:
                 response = self.client.post(

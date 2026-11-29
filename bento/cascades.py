@@ -1,6 +1,7 @@
 """Shared direct preferences and alternative cross-domain release mechanisms."""
 
 from concurrent.futures import ThreadPoolExecutor
+import contextvars
 from dataclasses import asdict
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -92,18 +93,28 @@ def construct_views(
     }
     if cross_sources:
         def _run_enum():
-            try:
-                entries = _entries(
-                    model.complete("enum", {**context, "schema": schema.features[target]}),
-                    cross_sources,
-                    structured=True,
-                )
-                validated = schema.validate(
-                    target, [{k: e[k] for k in ("feature", "action")} for e in entries]
-                )
-                return entries, validated, []
-            except (ValueError, RuntimeError):
-                return [], [], [{"mode": "enum", "outcome": "invalid_or_failed"}]
+            attempts = 1 if isinstance(model, ScriptedModel) else (max_repairs + 1)
+            feedback = None
+            for _ in range(attempts):
+                try:
+                    req = {**context, "schema": schema.features[target]}
+                    if feedback is not None:
+                        req["validation_feedback"] = feedback
+                    entries = _entries(
+                        model.complete("enum", req),
+                        cross_sources,
+                        structured=True,
+                    )
+                    validated = schema.validate(
+                        target, [{k: e[k] for k in ("feature", "action")} for e in entries]
+                    )
+                    return entries, validated, []
+                except (ValueError, RuntimeError) as exc:
+                    feedback = (
+                        f"Prior enum output failed validation ({exc}). "
+                        "Emit each distinct feature at most once using valid feature/action/parent IDs."
+                    )
+            return [], [], [{"mode": "enum", "outcome": "invalid_or_failed"}]
 
         def _run_nl():
             nl_entries, nl_texts, nl_decisions = [], [], []
@@ -155,8 +166,8 @@ def construct_views(
             nl, nl_texts, nl_decisions = _run_nl()
         else:
             with ThreadPoolExecutor(max_workers=2) as pool:
-                enum_future = pool.submit(_run_enum)
-                nl_future = pool.submit(_run_nl)
+                enum_future = pool.submit(contextvars.copy_context().run, _run_enum)
+                nl_future = pool.submit(contextvars.copy_context().run, _run_nl)
                 enum, enum_validated, enum_decisions = enum_future.result()
                 nl, nl_texts, nl_decisions = nl_future.result()
 

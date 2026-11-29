@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import math
 
+from bento.inference import ScriptedModel
 from bento.retrieval import search
 
 
@@ -148,26 +149,38 @@ class Memory:
             raise ValueError("observation_timeline")
         staged = Memory.restore(self.snapshot())
         staged.observations.update({o["id"]: deepcopy(o) for o in new})
-        response = model.complete(
-            "propose",
-            {
+        max_validation_attempts = 1 if isinstance(model, ScriptedModel) else 2
+        propose_feedback = None
+        for attempt in range(max_validation_attempts):
+            propose_payload = {
                 "observations": new,
                 "as_of": dates[-1],
                 "as_of_utc": datetime.fromtimestamp(
                     dates[-1] / 1000, timezone.utc
                 ).isoformat(),
-            },
-        )
-        if (
-            type(response) is not dict
-            or set(response) != {"propositions"}
-            or type(response["propositions"]) is not list
-            or len(response["propositions"]) > 64
-        ):
-            raise ValueError("proposal_response")
-        drafts = response["propositions"]
-        for draft in drafts:
-            staged._proposition(draft, staged.observations, "draft", 1, set(ids))
+            }
+            if propose_feedback is not None:
+                propose_payload["validation_feedback"] = propose_feedback
+            response = model.complete("propose", propose_payload)
+            try:
+                if (
+                    type(response) is not dict
+                    or set(response) != {"propositions"}
+                    or type(response["propositions"]) is not list
+                    or len(response["propositions"]) > 64
+                ):
+                    raise ValueError("proposal_response")
+                drafts = response["propositions"]
+                for draft in drafts:
+                    staged._proposition(draft, staged.observations, "draft", 1, set(ids))
+                break
+            except ValueError as exc:
+                if attempt + 1 >= max_validation_attempts:
+                    raise
+                propose_feedback = (
+                    f"Prior proposal failed validation ({exc}). Return valid propositions "
+                    "using only the supplied observation IDs and valid non-negative integer or null valid_until."
+                )
         # Retrieve old facts without recency suppression. Include a bounded subject/domain
         # fallback; its recall is measured empirically, not claimed complete.
         retrieved = {}
@@ -184,13 +197,70 @@ class Memory:
                 :retrieval_limit
             ]:
                 retrieved[p.id] = p
+
+        def _apply_operations(operations, allowed_evidence):
+            candidate = Memory.restore(staged.snapshot())
+            changed, touched = [], set()
+            for op in operations:
+                if (
+                    type(op) is not dict
+                    or set(op) != {"action", "id", "proposition"}
+                    or op["action"] not in ("add", "revise", "confirm", "supersede")
+                ):
+                    raise ValueError("revision_operation")
+                action, ident, old = op["action"], op["id"], None
+                if action == "add":
+                    if ident is not None:
+                        raise ValueError("add_identity")
+                    ident = f"p{candidate.next_id:06d}"
+                    candidate.next_id += 1
+                else:
+                    if type(ident) is not str or ident not in retrieved or ident in touched:
+                        raise ValueError("revision_identity")
+                    old = candidate.propositions[ident]
+                    touched.add(ident)
+                if action == "supersede":
+                    if op["proposition"] is not None:
+                        raise ValueError("supersede_payload")
+                    prop = Proposition(
+                        **{
+                            **asdict(old),
+                            "version": old.version + 1,
+                            "status": "superseded",
+                        }
+                    )
+                else:
+                    prop = candidate._proposition(
+                        op["proposition"],
+                        candidate.observations,
+                        ident,
+                        old.version + 1 if old else 1,
+                        allowed_evidence,
+                        old,
+                    )
+                    if not set(op["proposition"]["evidence_ids"]) & set(ids):
+                        raise ValueError("update_without_new_evidence")
+                    if action == "confirm" and (
+                        prop.text,
+                        prop.subject,
+                        prop.domains,
+                        prop.kind,
+                        prop.valid_until,
+                    ) != (old.text, old.subject, old.domains, old.kind, old.valid_until):
+                        raise ValueError("confirmation_changes_fact")
+                if old:
+                    candidate.versions.append(asdict(old))
+                candidate.propositions[ident] = prop
+                changed.append(ident)
+            return candidate, changed
+
         if drafts and retrieved:
             evidence_ids = set(ids) | {
                 e for p in retrieved.values() for e in p.evidence_ids
             }
-            revised = model.complete(
-                "revise",
-                {
+            revise_feedback = None
+            for attempt in range(max_validation_attempts):
+                revise_payload = {
                     "observations": [
                         staged.observations[e] for e in sorted(evidence_ids)
                     ],
@@ -200,72 +270,37 @@ class Memory:
                     "as_of_utc": datetime.fromtimestamp(
                         dates[-1] / 1000, timezone.utc
                     ).isoformat(),
-                },
-            )
-            if (
-                type(revised) is not dict
-                or set(revised) != {"operations"}
-                or type(revised["operations"]) is not list
-            ):
-                raise ValueError("revision_response")
-            operations = revised["operations"]
+                }
+                if revise_feedback is not None:
+                    revise_payload["validation_feedback"] = revise_feedback
+                revised = model.complete("revise", revise_payload)
+                try:
+                    if (
+                        type(revised) is not dict
+                        or set(revised) != {"operations"}
+                        or type(revised["operations"]) is not list
+                    ):
+                        raise ValueError("revision_response")
+                    operations = revised["operations"]
+                    committed, changed = _apply_operations(operations, evidence_ids)
+                    staged = committed
+                    break
+                except ValueError as exc:
+                    if attempt + 1 >= max_validation_attempts:
+                        raise
+                    revise_feedback = (
+                        f"Prior revision failed validation ({exc}). Rules: "
+                        "(1) every add/revise/confirm must include at least one NEW observation ID from "
+                        f"{sorted(ids)}; (2) confirm must copy existing text, subject, domains, kind, and "
+                        "valid_until verbatim (use action revise if changing any field); "
+                        "(3) never target the same existing id twice."
+                    )
         else:
             evidence_ids = set(ids)
             operations = [
                 {"action": "add", "id": None, "proposition": d} for d in drafts
             ]
-        changed, touched = [], set()
-        for op in operations:
-            if (
-                type(op) is not dict
-                or set(op) != {"action", "id", "proposition"}
-                or op["action"] not in ("add", "revise", "confirm", "supersede")
-            ):
-                raise ValueError("revision_operation")
-            action, ident, old = op["action"], op["id"], None
-            if action == "add":
-                if ident is not None:
-                    raise ValueError("add_identity")
-                ident = f"p{staged.next_id:06d}"
-                staged.next_id += 1
-            else:
-                if type(ident) is not str or ident not in retrieved or ident in touched:
-                    raise ValueError("revision_identity")
-                old = staged.propositions[ident]
-                touched.add(ident)
-            if action == "supersede":
-                if op["proposition"] is not None:
-                    raise ValueError("supersede_payload")
-                prop = Proposition(
-                    **{
-                        **asdict(old),
-                        "version": old.version + 1,
-                        "status": "superseded",
-                    }
-                )
-            else:
-                prop = staged._proposition(
-                    op["proposition"],
-                    staged.observations,
-                    ident,
-                    old.version + 1 if old else 1,
-                    evidence_ids,
-                    old,
-                )
-                if not set(op["proposition"]["evidence_ids"]) & set(ids):
-                    raise ValueError("update_without_new_evidence")
-                if action == "confirm" and (
-                    prop.text,
-                    prop.subject,
-                    prop.domains,
-                    prop.kind,
-                    prop.valid_until,
-                ) != (old.text, old.subject, old.domains, old.kind, old.valid_until):
-                    raise ValueError("confirmation_changes_fact")
-            if old:
-                staged.versions.append(asdict(old))
-            staged.propositions[ident] = prop
-            changed.append(ident)
+            staged, changed = _apply_operations(operations, evidence_ids)
         staged.last_observed_at = dates[-1]
         staged.last_update_counts = {
             "proposed": len(drafts),

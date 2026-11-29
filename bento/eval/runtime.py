@@ -61,7 +61,7 @@ class SharedRuntime:
     def snapshot(self):
         # The scheduler may perform dummy work while models are busy. Capture
         # complete slots so that byte/access deltas never include half a slot.
-        lock = self.scheduler._tick_lock if self.scheduler else nullcontext()
+        lock = self.scheduler._tick_lock if self.scheduler else self.builder.lock
         with lock:
             return {
                 "schedule_failed": self.scheduler.failed if self.scheduler else False,

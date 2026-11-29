@@ -98,10 +98,15 @@ def test_workload_config_rejects_unbounded_or_unpinned_execution():
         "peer_policy": policy,
     }
     assert workload.validate_config(good) == good
+    good_concurrent = {**good, "max_concurrency": 6, "storage_interval_seconds": None}
+    assert workload.validate_config(good_concurrent) == good_concurrent
     for change in (
-        {"expires_at": int(time.time()) + 8000},
+        {"expires_at": int(time.time()) + 15000},
         {"case_ids": ["c1"] * 2},
-        {"case_ids": [str(i) for i in range(6)]},
+        {"case_ids": [str(i) for i in range(257)]},
+        {"max_concurrency": 0},
+        {"max_concurrency": 13},
+        {"storage_interval_seconds": 0},
         {"view_key": "bad"},
         {"peer_policy": {**policy, "driver_versions": []}},
         {"peer_policy": {**policy, "image_digest": "sha256:" + "z" * 64}},

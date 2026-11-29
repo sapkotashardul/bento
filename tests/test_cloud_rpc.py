@@ -251,6 +251,7 @@ def test_complete_service_chain_uses_mutual_attestation(
             pass
 
     monkeypatch.setattr(workload, "LazyPeer", TestPeer)
+    monkeypatch.setattr(workload, "LazyPeerPool", lambda url, role, policy, max_size: TestPeer(url, role, policy))
 
     def initialize(self):
         self.model = FixtureModel()
@@ -358,13 +359,38 @@ def test_complete_service_chain_uses_mutual_attestation(
         }
         (tmp_path / "report.json").write_text(json.dumps(report, indent=2))
         write_report(summarize(report), tmp_path)
+        # Reconfigure swaps case_ids and concurrency without reloading the model.
+        next_view_key = secrets.token_hex(32)
+        for role, client in controllers.items():
+            peer = "ranker" if role == "builder" else "builder"
+            policy = asdict(policies[peer])
+            for key in ("driver_versions", "vbios_versions"):
+                policy[key] = list(policy[key])
+            reconf = client.post(
+                "/session/reconfigure",
+                {
+                    "run_id": "b" * 32,
+                    "expires_at": int(time.time()) + 600,
+                    "case_ids": ["bob", "carol"],
+                    "peer_url": "http://" + peer,
+                    "peer_policy": policy,
+                    "view_key": next_view_key,
+                    "max_concurrency": 2,
+                    "storage_interval_seconds": None,
+                },
+            ).json()
+            assert reconf["state"] == "ready" and reconf["cases"] == 2
+            assert reconf["max_concurrency"] == 2
+        res_bob = controllers["builder"].post("/research/run", case("bob")).json()
+        assert not res_bob["errors"] and all(c["ok"] for c in res_bob["conditions"].values())
+        assert res_bob["storage"]["concurrent_mode"] is True
         # Peer identity may not export controller telemetry.
         with pytest.raises(httpx.HTTPStatusError):
             workloads["builder"].peer.post("/metrics", {})
         # A controller cannot use the peer-only endpoint to fetch Full GUM.
         with pytest.raises(httpx.HTTPStatusError):
             controllers["builder"].post(
-                "/research/view", {"case_id": "alice", "condition": "full_gum"}
+                "/research/view", {"case_id": "bob", "condition": "full_gum"}
             )
     finally:
         for w in workloads.values():

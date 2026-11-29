@@ -69,3 +69,42 @@ def test_memory_revision_idempotence_atomicity_and_evidence_clock():
     memory.active(100000)
     assert memory.propositions["p000000"].last_supported_at == 200
     assert Memory.restore(memory.snapshot()).snapshot() == memory.snapshot()
+
+
+def test_live_model_revise_repairs_validation_error_once():
+    class LiveLikeModel:
+        def __init__(self):
+            self.revise_calls = 0
+
+        def complete(self, stage, payload):
+            if stage == "propose":
+                return {"propositions": [prop("Temporary jaw recovery", "o2")]}
+            assert stage == "revise"
+            self.revise_calls += 1
+            if self.revise_calls == 1:
+                return {
+                    "operations": [
+                        {
+                            "action": "confirm",
+                            "id": "p000000",
+                            "proposition": prop("Slightly reworded jaw recovery", "o2"),
+                        }
+                    ]
+                }
+            assert "confirmation_changes_fact" in payload["validation_feedback"]
+            return {
+                "operations": [
+                    {
+                        "action": "revise",
+                        "id": "p000000",
+                        "proposition": prop("Slightly reworded jaw recovery", "o2"),
+                    }
+                ]
+            }
+
+    memory = Memory()
+    memory.update([obs()], ScriptedModel([("propose", {"propositions": [prop()]})]))
+    live = LiveLikeModel()
+    memory.update([obs("o2", 200)], live)
+    assert live.revise_calls == 2
+    assert memory.propositions["p000000"].text == "Slightly reworded jaw recovery"

@@ -20,6 +20,7 @@ from pydantic import Field
 from bento.batching import wire_json
 from bento.cascades import CONDITIONS
 from bento.eval.runner import rank_conditions, run_case, validate_case
+from bento.inference import CURRENT_CASE_ID
 from bento.services import Candidate, StrictRequest, identity
 
 
@@ -120,10 +121,13 @@ def create_research_builder_app(
     max_batch_tokens=4096,
     model_mode="fixture",
     enabled=False,
+    max_concurrency=1,
 ):
     app = research_app("Bento Research Builder", enabled)
     if controller_token == ranker_token:
         raise ValueError("research_role_credentials_must_differ")
+    if type(max_concurrency) is not int or not 1 <= max_concurrency <= 12:
+        raise ValueError("max_concurrency")
     # The encrypted wrapper carries case/condition binding and storage metadata.
     max_json = max(
         len(record["addresses"]) * runtime.store.chunk_bytes - 8
@@ -141,15 +145,9 @@ def create_research_builder_app(
     }
     if max_json + len(wire_json(wrapper).encode()) > frame_sender.payload_capacity:
         raise ValueError("research_view_transport_capacity")
-    gate = threading.Lock()
+    gate = threading.Semaphore(max_concurrency)
     state_lock = threading.RLock()
-    active = {"case_id": None, "ready": False, "served": set()}
-
-    def rank_remote(payload):
-        # Called by run_case only after all batches and the single final refresh.
-        with state_lock:
-            active["ready"] = True
-        return remote_ranking(payload)
+    active_cases = {}
 
     @app.post("/research/run")
     def run(request: ResearchCase, authorization: str | None = Header(default=None)):
@@ -166,10 +164,18 @@ def create_research_builder_app(
         if not gate.acquire(blocking=False):
             raise HTTPException(409, "research case in progress")
         try:
-            if request.case_id in runtime.started_cases:
-                raise HTTPException(409, "case already started; no automatic rerun")
+            with runtime.case_lock:
+                if request.case_id in runtime.started_cases:
+                    raise HTTPException(409, "case already started; no automatic rerun")
             with state_lock:
-                active.update(case_id=request.case_id, ready=False, served=set())
+                active_cases[request.case_id] = {"ready": False, "served": set()}
+
+            def rank_remote(payload):
+                # Called by run_case only after all batches and the single final refresh.
+                with state_lock:
+                    active_cases[request.case_id]["ready"] = True
+                return remote_ranking(payload)
+
             try:
                 return run_case(
                     case,
@@ -185,28 +191,30 @@ def create_research_builder_app(
                     shared_runtime=runtime,
                     remote_ranking=rank_remote,
                     persist_result=False,
+                    allow_concurrent=(max_concurrency > 1),
                 )
             except ValueError:
                 # Validation before any model work is also a visible case failure.
                 raise HTTPException(422, "research input unavailable")
         finally:
             with state_lock:
-                active.update(case_id=None, ready=False, served=set())
+                active_cases.pop(request.case_id, None)
             gate.release()
 
     @app.post("/research/view")
     def view(request: ResearchView, authorization: str | None = Header(default=None)):
         identity(authorization, {ranker_token: "research-ranker"})
         with state_lock:
+            entry = active_cases.get(request.case_id)
             if (
-                not active["ready"]
-                or request.case_id != active["case_id"]
+                entry is None
+                or not entry["ready"]
                 or request.condition not in CONDITIONS
-                or request.condition in active["served"]
+                or request.condition in entry["served"]
             ):
                 raise HTTPException(403, "research view unavailable")
             # One retrieval per condition; no arbitrary user/view oracle.
-            active["served"].add(request.condition)
+            entry["served"].add(request.condition)
             context = runtime.builder.experiment_view(
                 request.case_id, request.condition
             )
@@ -243,10 +251,14 @@ def create_research_ranker_app(
     attacker_model,
     schema,
     enabled=False,
+    max_concurrency=1,
 ):
     app = research_app("Bento Research Ranker", enabled)
+    if type(max_concurrency) is not int or not 1 <= max_concurrency <= 12:
+        raise ValueError("max_concurrency")
     allowed_cases, started = frozenset(allowed_cases), set()
-    gate = threading.Lock()
+    gate = threading.Semaphore(max_concurrency)
+    started_lock = threading.Lock()
 
     @app.post("/research/rank")
     def rank(
@@ -261,10 +273,12 @@ def create_research_ranker_app(
         if not gate.acquire(blocking=False):
             raise HTTPException(409, "research case in progress")
         clients = {}
+        case_token = CURRENT_CASE_ID.set(request.case_id)
         try:
-            if request.case_id in started:
-                raise HTTPException(409, "case already started; no automatic rerun")
-            started.add(request.case_id)
+            with started_lock:
+                if request.case_id in started:
+                    raise HTTPException(409, "case already started; no automatic rerun")
+                started.add(request.case_id)
             for role, model in (("ranker", ranker_model), ("attacker", attacker_model)):
                 if (
                     model is not None
@@ -296,13 +310,16 @@ def create_research_ranker_app(
                     },
                     "view_storage": {},
                 }
+            concurrent = max_concurrency > 1
             result["remote_inference_attempts"] = [
                 {"client_role": role, **record}
                 for role, model, offset in clients.values()
                 for record in model.records[offset:]
+                if not concurrent or record.get("case_id") in (None, request.case_id)
             ]
             return result
         finally:
+            CURRENT_CASE_ID.reset(case_token)
             gate.release()
 
     return app
