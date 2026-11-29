@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 dependencies = ["cryptography==46.0.4", "orjson>=3.10,<4", "httpx>=0.28,<1", "fastapi>=0.115,<1", "uvicorn>=0.34,<1"]
 
 [project.optional-dependencies]
+audit = ["duckdb==1.4.3"]
 test = ["pytest>=8,<10"]
 
 [tool.setuptools.packages.find]
