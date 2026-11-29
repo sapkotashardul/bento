@@ -115,6 +115,11 @@ def validate(
             check(bool(item["title"] and item["description"]), f"{tag}: empty product description")
 
         observations = case["source_observations"]
+        if not legacy_protocol and not max_observations:
+            expected = [(o["timestamp"], o["rating"], o["review_title"], o["text"]) for o in raw["source_observations"] if o["text"].strip()]
+            actual = [(o["timestamp"], o["rating"], o["review_title"], o["text"]) for o in observations]
+            check(actual == expected, f"{tag}: incomplete or reordered source history")
+        check([o["timestamp"] for o in observations] == sorted(o["timestamp"] for o in observations), f"{tag}: nonchronological observations")
         check(len(observations) >= min_substantive, f"{tag}: too few source observations")
         if max_observations:
             check(len(observations) <= max_observations, f"{tag}: too many source observations")

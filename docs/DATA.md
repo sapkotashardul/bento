@@ -93,6 +93,10 @@ A blind inspection of 32 hashed development users (`329` prior reviews, Grocery 
 
 ## 6. Known Limitations
 
+The versioned Health and Household pipeline excludes alternatives reviewed by the user at any observed time, including after the prediction cutoff. This is an offline candidate-selection restriction, not an as-of availability claim. Future review text and outcomes never enter Builder or Ranker prompts. It differs from excluding only prior interactions and must be reported with results.
+
+For eligible users the v2 validator compares the entire ordered nonempty history against the exported source history, including reviews shorter than the substantive threshold. Candidate preparation refuses to overwrite an existing benchmark. Schema/prompt selection must use development users only; the 32 previously inspected audit users remain excluded from held-out selection.
+
 - **Unobserved alternatives:** The 19 sampled alternatives are products the user did not review, not verified dislikes.
 - **Historical snapshots:** Review timestamps do not equal purchase dates, and product titles/descriptions come from the 2023 catalog snapshot rather than an as-of historical catalog.
 - **Heuristic filters:** `verified_purchase` and length thresholds reduce noise and prolific-reviewer skew, but do not guarantee ground-truth relevance or human authorship.

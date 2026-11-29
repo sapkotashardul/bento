@@ -68,6 +68,8 @@ def load_eligible_from_duckdb(
     import duckdb
 
     db = duckdb.connect(str(duckdb_path), read_only=True)
+    db.execute("SET memory_limit='4GB'")
+    db.execute("SET threads=4")
     clauses = ["prior_substantive >= ?", "earlier_positive_reviews = 0"]
     params: list = [min_substantive]
     if max_source_reviews > 0:
@@ -213,6 +215,8 @@ def prepare(
     private_dir = data_root / "private"
     out_results = results_dir or (root / "results")
     cache = cache_dir or (root / "data/cache")
+    if (data_root / "amazon_model_inputs.json").exists():
+        raise FileExistsError("benchmark_output_exists: choose a new versioned --data-dir")
 
     excluded_users = load_excluded_users(exclude_users_path)
     if duckdb_path is not None:
@@ -274,6 +278,9 @@ def prepare(
                 catalog[entry["parent_asin"]] = entry
                 by_category[cat].append(entry["parent_asin"])
     emit("candidate_catalog", products=len(catalog), leaf_categories=len(by_category))
+    by_category = defaultdict(list)
+    for asin, meta in catalog.items():
+        by_category[category_path(meta)].append(asin)
 
     rating_events: dict[str, list[tuple[int, float]]] = defaultdict(list)
     if eligible and catalog:
@@ -312,7 +319,9 @@ def prepare(
     ready = []
     labels = []
 
-    for case in eligible:
+    for case_index, case in enumerate(eligible):
+        if case_index and case_index % 5000 == 0:
+            emit("matching_progress", users=case_index, survivors=funnel["users_with_19_matched_alternatives"])
         positive = case["positive"]["parent_asin"]
         cutoff = case["cutoff"]
         if positive not in catalog:
@@ -327,6 +336,11 @@ def prepare(
         excluded = set(case["reviewed_target_parents"])
         excluded.update(case.get("prior_source_parents", ()))
         excluded.update(obs["parent_asin"] for obs in case["source_observations"])
+        if positive in set(case.get("prior_source_parents", ())) | {
+            obs["parent_asin"] for obs in case["source_observations"]
+        }:
+            funnel["excluded_positive_already_in_source"] += 1
+            continue
 
         pos_meta = catalog[positive]
         pos_title = normalize_title(pos_meta)
@@ -349,6 +363,9 @@ def prepare(
         if len(pool) < 19:
             continue
         funnel["users_with_19_matched_alternatives"] += 1
+        # Count the complete cohort but materialize only the seeded frozen sample.
+        if len(ready) >= dev + test:
+            continue
 
         rng = random.Random(f"{case['sort_key']}:candidates-v1")
         choices = rng.sample(sorted(pool), 19) + [positive]
@@ -437,6 +454,12 @@ def prepare(
         "min_substantive": effective_min_substantive,
         "max_observations": effective_max_observations,
         "allow_short_observations": effective_allow_short,
+        "max_source_reviews": max_source_reviews,
+        "max_prior_grocery": max_prior_grocery,
+        "candidate_pool_limit": candidate_pool_limit,
+        "seed": seed,
+        "excluded_users_sha256": hashlib.sha256(exclude_users_path.read_bytes()).hexdigest() if exclude_users_path else None,
+        "target_review_exclusion": "all observed target reviews, including after cutoff; exclusion only, never model input",
         "model_input_sha256": hashlib.sha256(model_file.read_bytes()).hexdigest(),
         "matching": "exact leaf category path, pre-T half-star rating bin, and floor(log10(count))",
     }
