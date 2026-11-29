@@ -47,6 +47,7 @@ class Memory:
         self.versions = []
         self.last_observed_at = -1
         self.next_id = 0
+        self.last_update_counts = {}
 
     def active(self, as_of):
         return [p for p in self.propositions.values() if p.active(as_of)]
@@ -266,5 +267,12 @@ class Memory:
             staged.propositions[ident] = prop
             changed.append(ident)
         staged.last_observed_at = dates[-1]
+        staged.last_update_counts = {
+            "proposed": len(drafts),
+            "retrieved_existing": len(retrieved),
+            **{action: sum(op["action"] == action for op in operations)
+               for action in ("add", "revise", "confirm", "supersede")},
+            "active_after": len(staged.active(dates[-1])),
+        }
         self.__dict__.update(staged.__dict__)
         return changed

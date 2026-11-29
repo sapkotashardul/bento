@@ -101,8 +101,11 @@ def _verify_with_trusted_key(token, trusted_key, policy, expected_binding):
         algorithms=["RS256"],
         audience=policy.audience,
         issuer=ISSUER,
+        leeway=30,  # Bound small issuer/verifier clock differences; expiry stays strict below.
         options={"require": ["exp", "iat", "nbf", "iss", "aud", "sub", "eat_nonce"]},
     )
+    if type(claims["exp"]) is not int or claims["exp"] <= time.time():
+        raise jwt.ExpiredSignatureError("Signature has expired")
     if (
         type(claims["iat"]) is not int
         or time.time() - claims["iat"] > policy.max_age_seconds

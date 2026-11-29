@@ -101,7 +101,8 @@ class Builder:
                     self.dirty.discard(user)
                 else:
                     self.dirty.add(user)
-            return {"changed": changed, "view_refreshed": refresh}
+            return {"changed": changed, "view_refreshed": refresh,
+                    "update_counts": dict(memory.last_update_counts)}
 
     def refresh(self, user, as_of):
         return self.ingest(user, [], refresh=True, as_of=as_of)

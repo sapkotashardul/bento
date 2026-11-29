@@ -159,3 +159,20 @@ def test_channel_keys_agree_separate_directions_and_bind_role():
     assert channel_binding(challenge, cp, sp, "builder") != channel_binding(
         challenge, cp, sp, "ranker"
     )
+
+
+def test_bounded_clock_skew_does_not_relax_expiration_or_freshness():
+    key, policy, claims = attestation_material()
+    def verify(value):
+        return _verify_with_trusted_key(jwt.encode(value, key, algorithm="RS256"),
+                                       key.public_key(), policy, "a" * 64)
+    now = int(time.time())
+    near = {**claims, "iat": now + 15, "nbf": now + 15}
+    assert verify(near)["iat"] == now + 15
+    for field in ("iat", "nbf"):
+        with pytest.raises(jwt.ImmatureSignatureError):
+            verify({**claims, field: now + 60})
+    with pytest.raises(jwt.ExpiredSignatureError):
+        verify({**near, "exp": now - 1})
+    with pytest.raises(ValueError, match="attestation_stale"):
+        verify({**claims, "iat": now - 301, "nbf": now - 301})

@@ -167,8 +167,10 @@ def run_case(
     try:
         for batch in batches:
             batch_start, batch_ok = time.monotonic(), False
+            update_counts = {}
             try:
-                builder.ingest(user, batch, refresh=False)
+                ingested = builder.ingest(user, batch, refresh=False)
+                update_counts = ingested["update_counts"]
                 batch_ok = True
             finally:
                 result["batch_measurements"].append(
@@ -176,6 +178,7 @@ def run_case(
                         "seconds": time.monotonic() - batch_start,
                         "ok": batch_ok,
                         "observations": len(batch),
+                        "propositions": update_counts,
                     }
                 )
         result["seconds"]["memory"] = time.monotonic() - started

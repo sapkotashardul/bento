@@ -154,6 +154,7 @@ class Workload:
                 "role": self.role,
                 "state": self.state,
                 "active_case": self.active_case,
+                "server_unix_time": time.time(),
                 "decoding_changes": list(self.decoding_changes),
                 "workload_alive_seconds": time.monotonic() - self.created,
                 "startup_phase_seconds": dict(self.phase_seconds),

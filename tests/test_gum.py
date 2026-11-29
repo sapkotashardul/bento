@@ -21,6 +21,8 @@ def obs(ident="o1", timestamp=100):
 def test_memory_revision_idempotence_atomicity_and_evidence_clock():
     memory = Memory()
     memory.update([obs()], ScriptedModel([("propose", {"propositions": [prop()]})]))
+    assert memory.last_update_counts["proposed"] == 1
+    assert memory.last_update_counts["add"] == 1
     original = memory.snapshot()
     assert memory.update([obs()], ScriptedModel([])) == []
     assert memory.snapshot() == original
@@ -58,6 +60,9 @@ def test_memory_revision_idempotence_atomicity_and_evidence_clock():
         ]
     )
     memory.update([obs("o2", 200)], model)
+    assert memory.last_update_counts["revise"] == 1
+    assert memory.last_update_counts["add"] == 0
+    assert memory.last_update_counts["active_after"] == 1
     p = memory.propositions["p000000"]
     assert p.version == 2 and p.last_supported_at == 200
     assert set(p.evidence_ids) == {"o1", "o2"} and len(memory.versions) == 1
