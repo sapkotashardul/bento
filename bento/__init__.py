@@ -1,2 +1,1 @@
-"""Bento research prototype. Local execution is not a TEE deployment."""
-
+"""Bento: partitioned user models with oblivious storage."""

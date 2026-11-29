@@ -1,7 +1,7 @@
 {
   "status": "planning_not_ready_to_launch",
   "project": "YOUR_GCP_PROJECT_ID",
-  "account": "YOUR_STANFORD_EMAIL",
+  "account": "YOUR_ACCOUNT_EMAIL",
   "zone": "us-central1-a",
   "authorized_total_usd": 50,
   "allocated_first_run_usd": 40,
@@ -16,15 +16,13 @@
     "console_quote_monthly_usd": 4858.3,
     "quote_includes_boot_disk_gib": 10,
     "confidential_surcharge_usd_per_hour": 0.4391592,
-    "quote_note": "Unsaved console form, Iowa, H100 x1, Spot, TDX, confidential Ubuntu image; Confidential Computing shown as Cost varies. Planning rate rounds above quote/730 + separate surcharge. Recheck before creation.",
     "quote_date_local": "2026-11-28"
   },
   "storage": {
     "total_persistent_disk_gib": 400,
     "type": "pd-balanced",
     "usd_per_gib_hour": 0.000136986,
-    "budgeted_disk_hours": 24,
-    "note": "200 GiB per GPU VM. Builder CPU logic is colocated, so no third controller VM. Budget covers 24 hours until cleanup."
+    "budgeted_disk_hours": 24
   },
   "network_logging_other_allowance_usd": 5,
   "input_file": "data/amazon_model_inputs.json",
@@ -61,22 +59,9 @@
     "storage_and_protocol_tests_pass": false,
     "end_to_end_services_tested": false,
     "attestation_verifier_implemented_and_tested": false,
-    "gcloud_stanford_login_verified": false,
+    "gcloud_login_verified": false,
     "dedicated_service_identity_and_network_plan_ready": false,
     "runtime_limit_and_cleanup_script_tested": false
   },
-  "post_boot_required": [
-    "Verify fresh CPU/GPU attestation and approved software identity bound to the channel key before releasing store secrets.",
-    "Verify GPU confidential mode and load the pinned model; run a known public smoke case.",
-    "Confirm resource inventory and remaining two-hour window; cancel if insufficient time.",
-    "Continuously checkpoint pilot results outside ephemeral GPU storage."
-  ],
-  "sources": {
-    "console_quote": "https://console.cloud.google.com/compute/instancesAdd?project=soe-soe-ambient-intelligence&authuser=1",
-    "confidential_pricing": "https://cloud.google.com/confidential-computing/confidential-vm/pricing",
-    "cpu_pricing": "https://cloud.google.com/products/compute/pricing/general-purpose?hl=en",
-    "disk_pricing": "https://cloud.google.com/compute/disks-image-pricing",
-    "runtime_limits": "https://docs.cloud.google.com/compute/docs/instances/limit-vm-runtime"
-  },
-  "topology": "Separate Builder GPU TEE and Ranker GPU TEE; Builder CPU logic runs in its GPU VM."
+  "topology": "Separate Builder GPU TEE and Ranker GPU TEE"
 }

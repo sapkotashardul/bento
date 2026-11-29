@@ -11,6 +11,7 @@ results/
 .env
 *.log
 pilot.json
+LOCAL_RUNBOOK.md
 .DS_Store
 dist/
 build/

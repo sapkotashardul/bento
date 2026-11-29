@@ -1,2 +1,1 @@
-"""Frozen data, paired experiments, and measurement code."""
-
+"""Evaluation metrics, data preparation, and benchmarking utilities."""
