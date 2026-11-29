@@ -1,0 +1,164 @@
+{
+  "version": "food-v1",
+  "provenance": "Offline curated generic item-property vocabulary, frozen before model runs. Descriptors require explicit candidate evidence; not a comprehensive ontology or a semantic privacy certificate.",
+  "views": {
+    "Food": {
+      "nutrition.low_added_sugar": {
+        "category": "nutrition",
+        "description": "low added sugar"
+      },
+      "nutrition.high_protein": {
+        "category": "nutrition",
+        "description": "high protein"
+      },
+      "nutrition.high_fiber": {
+        "category": "nutrition",
+        "description": "high fiber"
+      },
+      "nutrition.low_sodium": {
+        "category": "nutrition",
+        "description": "low sodium"
+      },
+      "nutrition.low_carbohydrate": {
+        "category": "nutrition",
+        "description": "low carbohydrate"
+      },
+      "nutrition.caffeine_free": {
+        "category": "nutrition",
+        "description": "caffeine free"
+      },
+      "texture.soft": {
+        "category": "texture",
+        "description": "soft"
+      },
+      "texture.crunchy": {
+        "category": "texture",
+        "description": "crunchy"
+      },
+      "texture.chewy": {
+        "category": "texture",
+        "description": "chewy"
+      },
+      "texture.smooth": {
+        "category": "texture",
+        "description": "smooth"
+      },
+      "package.single_serving": {
+        "category": "package",
+        "description": "single serving"
+      },
+      "package.small_pack": {
+        "category": "package",
+        "description": "small pack"
+      },
+      "package.bulk_pack": {
+        "category": "package",
+        "description": "bulk pack"
+      },
+      "package.easy_open": {
+        "category": "package",
+        "description": "easy open"
+      },
+      "package.resealable": {
+        "category": "package",
+        "description": "resealable"
+      },
+      "package.lightweight": {
+        "category": "package",
+        "description": "lightweight"
+      },
+      "storage.shelf_stable": {
+        "category": "storage",
+        "description": "shelf stable"
+      },
+      "storage.refrigerated": {
+        "category": "storage",
+        "description": "refrigerated"
+      },
+      "storage.frozen": {
+        "category": "storage",
+        "description": "frozen"
+      },
+      "storage.compact": {
+        "category": "storage",
+        "description": "compact"
+      },
+      "preparation.ready_to_eat": {
+        "category": "preparation",
+        "description": "ready to eat"
+      },
+      "preparation.no_heat": {
+        "category": "preparation",
+        "description": "no heat"
+      },
+      "preparation.microwave": {
+        "category": "preparation",
+        "description": "microwave"
+      },
+      "preparation.quick": {
+        "category": "preparation",
+        "description": "quick"
+      },
+      "preparation.simple_cleanup": {
+        "category": "preparation",
+        "description": "simple cleanup"
+      },
+      "dietary.gluten_free": {
+        "category": "dietary",
+        "description": "gluten free"
+      },
+      "dietary.vegan": {
+        "category": "dietary",
+        "description": "vegan"
+      },
+      "dietary.vegetarian": {
+        "category": "dietary",
+        "description": "vegetarian"
+      },
+      "dietary.nut_free": {
+        "category": "dietary",
+        "description": "nut free"
+      },
+      "dietary.dairy_free": {
+        "category": "dietary",
+        "description": "dairy free"
+      },
+      "flavor.spicy": {
+        "category": "flavor",
+        "description": "spicy"
+      },
+      "flavor.mild": {
+        "category": "flavor",
+        "description": "mild"
+      },
+      "flavor.savory": {
+        "category": "flavor",
+        "description": "savory"
+      },
+      "flavor.sweet": {
+        "category": "flavor",
+        "description": "sweet"
+      },
+      "flavor.tart": {
+        "category": "flavor",
+        "description": "tart"
+      },
+      "price.low": {
+        "category": "price",
+        "description": "low"
+      },
+      "menu_info.nutrition_labels": {
+        "category": "menu_info",
+        "description": "nutrition labels"
+      },
+      "menu_info.ingredient_labels": {
+        "category": "menu_info",
+        "description": "ingredient labels"
+      },
+      "menu_info.allergen_labels": {
+        "category": "menu_info",
+        "description": "allergen labels"
+      }
+    }
+  }
+}
