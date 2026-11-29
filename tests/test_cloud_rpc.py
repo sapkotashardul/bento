@@ -373,3 +373,28 @@ def test_complete_service_chain_uses_mutual_attestation(
             w.close()
         for client in clients.values():
             client.close()
+
+
+def test_attested_client_close_releases_server_session_slot(evidence):
+    policies, _ = evidence
+    controller = Ed25519PrivateKey.generate()
+
+    async def dispatch(principal, path, payload):
+        return 200, b'{"ok":true}'
+
+    server = rpc.RpcServer(
+        "builder", raw(controller), audience="test-audience", dispatch=dispatch, max_sessions=2
+    )
+    app_client = TestClient(rpc.create_rpc_app(server))
+    for _ in range(5):
+        client = rpc.AttestedClient(
+            "http://testserver",
+            server_role="builder",
+            policy=policies["builder"],
+            controller_key=controller,
+            client=app_client,
+        ).connect()
+        assert len(server.sessions) == 1
+        assert client.post("/ping", {}).json() == {"ok": True}
+        client.close()
+        assert len(server.sessions) == 0

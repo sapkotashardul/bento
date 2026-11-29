@@ -114,14 +114,96 @@ class HttpJsonModel:
             parent_schema = {"type": "string"}
             if parents:
                 parent_schema["enum"] = parents
-            schema = {"type": "object", "required": ["entries"], "additionalProperties": False,
-                "properties": {"entries": {"type": "array", "maxItems": 64,
-                    "items": {"type": "object", "required": ["text", "parents"], "additionalProperties": False,
-                        "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 2048},
-                            "parents": {"type": "array", "minItems": 1, "maxItems": max(1, len(parents)),
-                                        "items": parent_schema}}}}}}
-            decoding = {"response_format": {"type": "json_schema", "json_schema": {
-                "name": "bento_view_entries", "strict": True, "schema": schema}}}
+            schema = {
+                "type": "object",
+                "required": ["entries"],
+                "additionalProperties": False,
+                "properties": {
+                    "entries": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "required": ["text", "parents"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "text": {"type": "string", "minLength": 1, "maxLength": 2048},
+                                "parents": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "maxItems": max(1, len(parents)),
+                                    "items": parent_schema,
+                                },
+                            },
+                        },
+                    }
+                },
+            }
+            decoding = {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "bento_view_entries", "strict": True, "schema": schema},
+                }
+            }
+        elif mode == "typed_json" and stage == "enum":
+            parents = sorted({p["id"] for p in payload.get("propositions", [])})
+            features = sorted(payload.get("schema", {}))
+            parent_schema = {"type": "string", **({"enum": parents} if parents else {})}
+            feature_schema = {"type": "string", **({"enum": features} if features else {})}
+            schema = {
+                "type": "object",
+                "required": ["entries"],
+                "additionalProperties": False,
+                "properties": {
+                    "entries": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "required": ["feature", "action", "parents"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "feature": feature_schema,
+                                "action": {"type": "string", "enum": ["PREFER", "AVOID", "RANK_LAST"]},
+                                "parents": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "maxItems": max(1, len(parents)),
+                                    "items": parent_schema,
+                                },
+                            },
+                        },
+                    }
+                },
+            }
+            decoding = {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "bento_enum_entries", "strict": True, "schema": schema},
+                }
+            }
+        elif mode == "typed_json" and stage == "rank":
+            cids = [c["id"] for c in payload.get("candidates", []) if isinstance(c, dict) and "id" in c]
+            if cids:
+                schema = {
+                    "type": "object",
+                    "required": ["order"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "order": {
+                            "type": "array",
+                            "minItems": len(cids),
+                            "maxItems": len(cids),
+                            "items": {"type": "string", "enum": cids},
+                        }
+                    },
+                }
+                decoding = {
+                    "response_format": {
+                        "type": "json_schema",
+                        "json_schema": {"name": "bento_rank_order", "strict": True, "schema": schema},
+                    }
+                }
         error = None
         for _ in range(self.max_attempts):
             with self.lock:

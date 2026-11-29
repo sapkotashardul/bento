@@ -251,6 +251,7 @@ class Workload:
                 context_limit=settings["context_limit"],
                 max_new_tokens=settings["max_new_tokens"],
                 timeout=settings["request_timeout_seconds"],
+                output_mode=settings.get("output_mode", "typed_json"),
                 max_attempts=settings["max_attempts_per_call"],
                 max_calls=settings["builder_attempt_budget"]
                 if self.role == "builder"

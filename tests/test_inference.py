@@ -126,4 +126,24 @@ def test_compact_json_request_has_bounded_whitespace(monkeypatch):
     item = spec["properties"]["entries"]["items"]
     assert item["required"] == ["text", "parents"] and item["additionalProperties"] is False
     assert item["properties"]["parents"]["items"]["enum"] == ["p000001"]
+
+    model.complete(
+        "enum",
+        {
+            "propositions": [{"id": "p000002"}],
+            "schema": {"texture.soft": {}, "package.bulk_pack": {}},
+        },
+    )
+    enum_spec = captured[3]["response_format"]["json_schema"]["schema"]
+    enum_item = enum_spec["properties"]["entries"]["items"]
+    assert enum_item["required"] == ["feature", "action", "parents"]
+    assert enum_item["properties"]["feature"]["enum"] == ["package.bulk_pack", "texture.soft"]
+    assert enum_item["properties"]["action"]["enum"] == ["PREFER", "AVOID", "RANK_LAST"]
+    assert enum_item["properties"]["parents"]["items"]["enum"] == ["p000002"]
+
+    model.complete("rank", {"candidates": [{"id": "g00"}, {"id": "g01"}, {"id": "g02"}]})
+    rank_spec = captured[4]["response_format"]["json_schema"]["schema"]
+    order_spec = rank_spec["properties"]["order"]
+    assert order_spec["minItems"] == 3 and order_spec["maxItems"] == 3
+    assert order_spec["items"]["enum"] == ["g00", "g01", "g02"]
     model.close()

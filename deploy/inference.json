@@ -1,6 +1,7 @@
 {
   "model": "Qwen/Qwen3-VL-30B-A3B-Instruct",
   "served_model_name": "bento-qwen3-vl",
+  "output_mode": "typed_json",
   "context_limit": 32768,
   "max_new_tokens": 2048,
   "max_attempts_per_call": 2,
@@ -29,7 +30,7 @@
     "{\"image\":0,\"video\":0}",
     "--no-enable-prefix-caching",
     "--structured-outputs-config",
-    "{\"backend\":\"xgrammar\",\"disable_any_whitespace\":true}"
+    "{\"backend\":\"xgrammar\",\"disable_any_whitespace\":false}"
   ],
   "request_timeout_seconds": 300
 }

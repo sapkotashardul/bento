@@ -96,7 +96,7 @@ class Session:
 
 
 class RpcServer:
-    def __init__(self, role, controller_public, *, audience, dispatch, max_sessions=8):
+    def __init__(self, role, controller_public, *, audience, dispatch, max_sessions=32):
         if role not in {"builder", "ranker"}:
             raise ValueError("rpc_role")
         self.role, self.audience, self.dispatch = role, audience, dispatch
@@ -196,9 +196,14 @@ class RpcServer:
             request = session.receiver.open("rpc", body)
             if set(request) != {"path", "payload"} or type(request["path"]) is not str:
                 raise ValueError("rpc_request")
-            status, content = await self.dispatch(
-                session.principal, request["path"], request["payload"]
-            )
+            if request["path"] == "/session/close":
+                with self.lock:
+                    self.sessions.pop(ident, None)
+                status, content = 200, wire_json({"closed": True}).encode()
+            else:
+                status, content = await self.dispatch(
+                    session.principal, request["path"], request["payload"]
+                )
             return session.sender.seal(
                 "rpc",
                 {
@@ -411,5 +416,14 @@ class AttestedClient:
                 raise
 
     def close(self):
+        if self.connected and not self.failed:
+            try:
+                with self.lock:
+                    raw = self.sender.seal("rpc", {"path": "/session/close", "payload": {}})
+                    self.client.post(self.url + "/rpc/" + self.ident, content=raw)
+            except Exception:
+                pass
+            finally:
+                self.connected = False
         if self.owns_client:
             self.client.close()
