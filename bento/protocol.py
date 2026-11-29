@@ -130,3 +130,35 @@ class GrantAuthority:
             return claim
         except (ValueError, KeyError, TypeError) as exc:
             raise ProtocolError("unauthorized") from exc
+
+
+class MessageFrames:
+    """Fixed frame-count messages; session key establishment is external."""
+    def __init__(self, codec: FrameCodec, frames=16):
+        if type(frames) is not int or frames < 1:
+            raise ValueError('message_frames')
+        self.codec, self.frames = codec, frames
+        self.lock = threading.Lock()
+
+    def seal(self, payload: bytes):
+        capacity = self.frames*self.codec.max_payload
+        if type(payload) is not bytes or len(payload)+8 > capacity:
+            raise ProtocolError('message_capacity')
+        value = (struct.pack('>Q',len(payload))+payload).ljust(capacity,b'\0')
+        with self.lock:
+            return b''.join(self.codec.seal(value[i:i+self.codec.max_payload])
+                            for i in range(0,capacity,self.codec.max_payload))
+
+    def open(self, value: bytes):
+        if len(value) != self.frames*self.codec.frame_bytes:
+            raise ProtocolError('message_frame_count')
+        with self.lock:
+            parts = [self.codec.open(value[i:i+self.codec.frame_bytes])
+                     for i in range(0,len(value),self.codec.frame_bytes)]
+            if any(p is None for p in parts):
+                raise ProtocolError('message_dummy')
+            plain = b''.join(parts)
+            size = struct.unpack_from('>Q',plain)[0]
+            if size > len(plain)-8:
+                raise ProtocolError('message_length')
+            return plain[8:8+size]
