@@ -9,7 +9,7 @@ Bento's intended deployment splits user-model construction from third-party serv
 1. **Builder Service (stateful):** Ingests observations from the user's device, extracts natural-language propositions, routes direct within-domain preferences to their target partition, propagates cross-domain updates via a cascade policy, tracks private source-to-view lineage, and persists fixed-size encrypted blocks to external disk via Path ORAM with fixed per-update access budgets.
 2. **Ranking Service (stateless):** Accepts candidate lists and capability grants from third-party applications, fetches only the single authorized partition from the Builder over an authenticated fixed-size channel, ranks the candidates within that isolated context, validates a complete candidate permutation, and returns the top-$k$ IDs.
 
-The planned Builder compares two cross-domain cascade mechanisms:
+The Builder implements two cross-domain cascade mechanisms:
 - **Structured enum cascades:** Restricts cross-domain updates deterministically to an offline-curated `(feature, action)` vocabulary (`PREFER`, `AVOID`, `RANK_LAST`).
 - **Audited natural-language cascades:** Rewrites cross-domain context into target-domain prose screened by an in-enclave auditor LLM.
 
@@ -20,6 +20,12 @@ The planned Builder compares two cross-domain cascade mechanisms:
 | `bento/storage.py` | Disk-backed `PathORAMStore` (fixed-budget batches, per-bucket AEAD with generation counters, encrypted checkpoints) plus `DirectPaddedStore` and `FullScanStore` baselines. |
 | `bento/protocol.py` | Fixed `4096`-byte `AES-GCM` framing (`FrameCodec`) with sequence-number replay protection, and HMAC capability grants (`GrantAuthority`). |
 | `bento/schema.py` | Deterministic allowlist validator (`FeatureSchema`) for structured enum cascades. |
+| `bento/gum.py`, `bento/retrieval.py` | Evidence-linked propose/retrieve/revise memory, BM25 revision lookup, temporal validity and optional recency weights. |
+| `bento/batching.py`, `prompts/` | Pinned tokenizer, chronological micro-batches, and bounded model prompts. |
+| `bento/cascades.py`, `schemas/food-v1.json` | Shared direct NL preferences and alternative enum/audited-NL cascades. |
+| `bento/views.py` | Fixed-capacity, independently encrypted views above the ORAM tree. |
+| `bento/builder.py`, `bento/ranker.py`, `bento/services.py` | Separate service interfaces, authorized view fetch, and validated ID-only ranking responses. |
+| `bento/attestation.py` | Google attestation-token verifier and key-binding primitives; hardware/session integration remains pending. |
 | `schema.dev.json` | Initial development feature vocabulary fixture. |
 | `bento/eval/audit_amazon.py` | Streaming review audit and chronological cutoff selection for Amazon Reviews 2023. |
 | `bento/eval/audit_category.py` | DuckDB-backed full-category overlap and history-depth audit (used for `Health_and_Household`). |
@@ -29,6 +35,9 @@ The planned Builder compares two cross-domain cascade mechanisms:
 | `bento/eval/storage_bench.py` | Local microbenchmark comparing `DirectPaddedStore`, `FullScanStore`, and `PathORAMStore`. |
 | `bento/eval/pilot_plan.py` | Validates local pilot configuration (`pilot.json`) and computes call/budget bounds. |
 | `docs/DATA.md` | Amazon Reviews 2023 dataset construction protocol and audit statistics. |
+| `docs/IMPLEMENTATION.md` | Ordered implementation and deployment plan. |
+| `docs/EXECUTION.md` | Completed runs, frozen inputs, current limitations and next execution gates. |
+| `bento/eval/runner.py`, `bento/eval/counterfactuals.py` | Label-separated four-condition execution, scoring and 20 authored profile pairs. |
 | `tests/` | Unit tests for storage, framing, grants, enum validation, cutoffs, and metrics. |
 
 ## Quick Start
@@ -38,7 +47,7 @@ All unit tests run locally without external data, GPUs, or cloud credentials:
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.lock.txt
-.venv/bin/python -m pip install -e ".[test]"
+.venv/bin/python -m pip install -e ".[audit,tokens,attestation,test]"
 .venv/bin/python -m pytest -q
 ```
 
@@ -75,14 +84,18 @@ See [docs/DATA.md](docs/DATA.md) for the Amazon Reviews 2023 preparation methodo
 
 ## Current Implementation Boundaries
 
-Implemented: local encrypted storage and Path ORAM, fixed-size frame codecs, grant validation, enum validation, public-data preparation, and metric utilities. Builder/Ranker services, GUM updating, cascading views, and confidential cloud deployment are planned until their implementation and deployment checks are recorded.
+Implemented and locally tested: encrypted view storage above Path ORAM, framing and grants, batched GUM updating, both cascade mechanisms, Builder/Ranker HTTP interfaces, data preparation, label-separated evaluation and bounded inference clients. A five-user scripted run exercised complete histories and all four conditions. It is a pipeline check, not a recommendation result.
+
+Pending: production container build and model loading, attested session/key-release integration, real CPU/GPU attestation, resource cleanup validation, and live-model development/evaluation runs. Service contracts passed both HTTP test-client checks and a two-process localhost smoke test with fictional input; neither demonstrates a TEE. There is no screenshot observer or continuous network-padding scheduler in this repository yet.
 
 Deployment requires two separate confidential services, fresh CPU/GPU attestation bound to channel keys before secret release, approved software/model identities, bounded resource lifetimes, and verified cleanup. Local tests do not demonstrate these deployment properties. Frame padding and ORAM alone do not conceal message timing or the number of accesses. Confidential-computing side channels and inference from returned rankings need separate scope statements.
 
 Keep personal accounts, cloud projects, budget approvals, and dated price quotes in ignored `pilot.json` and `LOCAL_RUNBOOK.md`. A budget estimate or alert is not an enforced spending limit.
 
-- `PathORAMStore` encrypts ORAM buckets under a single store-wide `AES-GCM-256` key with per-bucket generation-counter AAD (preventing single-bucket tampering and replay); per-view encryption and the application-facing view layer are still to be implemented.
+- `PathORAMStore` encrypts buckets under one store-wide key; `PrivateViewStore` adds independent per-user/per-view AEAD keys and binds chunk identity and version. Keys and ORAM client state must reside within Builder's trusted boundary in deployment.
 - `PathORAMStore.checkpoint()` authenticates snapshot integrity, but preventing whole-checkpoint rollback requires an external freshness anchor.
+- The enum validator restricts the cross-domain payload vocabulary. It does not prove that combinations, direct NL preferences, or ranking outputs reveal nothing about health. The NL auditor is empirical.
+- Both public services are generic interfaces, but the frozen evaluation currently uses a Food target. This is not a comprehensive validated catalog of every application domain.
 
 ## Configuration
 

@@ -20,7 +20,7 @@ For each overlapping user between the source category and `Grocery_and_Gourmet_F
 
 - **Exact category match:** Alternatives are drawn from `Grocery_and_Gourmet_Food` products sharing the exact metadata category path as the held-out positive item.
 - **Pre-$T$ popularity and rating matching:** Using only Grocery review records strictly before $T$, alternatives must match the positive item's half-star mean-rating bin (`floor(2 * mean)`) and order-of-magnitude review-count bin (`floor(log10(count))`).
-- **Exclusions & deduplication:** Exclude the positive item's `parent_asin`, any product previously reviewed by the user, any product appearing in their source observations, identical normalized titles, and same-store titles with sequence similarity `> 0.85`.
+- **Exclusions & deduplication:** Exclude the positive item's `parent_asin`, any product reviewed by the user at any observed time (including after the cutoff), any product appearing in their source observations, identical normalized titles, and same-store titles with sequence similarity `> 0.85`. This future-existence exclusion is an offline sampling restriction, never a model input.
 - **Clean ranker inputs:** Candidate sets are deterministically shuffled and stripped to `{id, title, description}` (titles capped at 200 chars, descriptions at 1,400 chars). Evaluator labels and original ASINs/user IDs are stored separately under `data/private/`.
 
 ## 3. Initial Benchmark: `Health_and_Personal_Care` → `Grocery_and_Gourmet_Food`
@@ -67,6 +67,8 @@ A blind inspection of 32 hashed development users (`329` prior reviews, Grocery 
 4. **Retain complete histories for eligible users:** Useful preferences also appear in reviews under 120 characters; length thresholds should filter user eligibility, not discard shorter pre-$T$ observations from an eligible user's timeline.
 
 ## 5. Commands
+
+The completed 2026-11-28 preparation used both `--min-substantive 8` and `--min-substantive 10`, retained short reviews, and imposed no observation truncation. Versioned outputs and final funnel counts are in [EXECUTION.md](EXECUTION.md). The ten-review floor was selected on feasibility before recommendation results.
 
 ```bash
 # Run the DuckDB Health_and_Household audit (requires pre-downloaded files in data/cache/)

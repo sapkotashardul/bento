@@ -1,0 +1,95 @@
+# Execution record — 2026-11-28
+
+This branch continues from commit `99474ac`. No live recommendation model, paid API, or GPU instance has run in this execution. All reported model-pipeline results use scripted fixtures.
+
+## Completed data preparation
+
+Both runs reused the complete read-only Health and Household/Grocery DuckDB audit, excluded the 32 previously inspected users, and scanned candidate pools without an early pool limit.
+
+| Stage | At least 8 substantive source reviews | At least 10 |
+| --- | ---: | ---: |
+| Eligible complete histories after exclusions | 40,764 | 24,694 |
+| Usable exact target category | 40,178 | 24,358 |
+| Positive has pre-cutoff rating statistics | 39,307 | 23,813 |
+| At least 19 matched alternatives | 20,015 | 12,200 |
+| Frozen development/evaluation users | 10 / 80 | 10 / 80 |
+
+The main benchmark is `data/hh-depth10-v1/`; depth eight remains a feasibility comparison. Each retained user's complete ordered, nonempty, verified pre-cutoff history is included, including short reviews. The maximum of 40 source reviews is a user-eligibility rule, not truncation. All-target-review exclusions include future review existence solely in offline candidate selection. No future review content or target labels enter model inputs.
+
+Frozen input SHA-256:
+
+- Depth 8: `6919b8a9732424e934eff28e93f5727d1decfc5b583a1f30ed1570ec7a081011`.
+- Depth 10: `59438525d43801bd23940919cb2dd069a0a3d40b3ff78ed70db3d56d339dfff1`.
+
+Results and private labels are ignored by Git. Validation reports are under `results/hh-depth{8,10}-v1/`. Selection occurred before any recommendation output. The data supports testing a hypothesis about cascades; richer history alone does not establish a higher cascade-opportunity rate.
+
+## Token and batching decision
+
+Tokenizer: `Qwen/Qwen3-VL-30B-A3B-Instruct`, revision `9c4b90e1e4ba969fd3b5378b57d966d725f1b86c`. Downloaded only tokenizer/config/template files, with SHA-256 checks, to `data/tokenizers/qwen3-vl-30b/`.
+
+| Main benchmark | Development, 10 users | Evaluation, 80 users |
+| --- | ---: | ---: |
+| Median / maximum review count | 14 / 28 | 18 / 38 |
+| Median / maximum distinct source products | 14 / 28 | 18 / 38 |
+| Median / maximum history tokens | 2,040 / 3,708 | 2,662 / 12,093 |
+| Median / maximum candidate tokens | 3,867 / 5,961 | 3,913 / 6,258 |
+| One-review batch count | 156 | 1,587 |
+| Up-to-four-review batch count | 44 | 427 |
+| Up-to-eight-review batch count | 25 | 233 |
+
+These are serialized-input tokens, not the full dynamic prompt. Use up to eight chronological reviews and 4,096 observation tokens per batch for the pilot. Oversized single observations fail explicitly; they are never silently dropped. The live client checks the complete rendered prompt plus output allowance against its context limit. Batching can affect extraction semantics, so inspect corrections and supporting evidence on development users before freezing it.
+
+The lexical candidate audit finds differing explicit pack-count strings in 9/10 development sets, texture strings in 6/10, and dietary labels in 10/10; it finds differing sugar-gram values in 0/10. This is textual coverage, not evidence that source facts predict the held-out item. Missing attributes remain unknown.
+
+## Implemented pipeline
+
+1. A chronological micro-batch enters shared memory. The proposer extracts facts/inferences with a subject, evidence IDs and optional expiry. BM25 plus bounded same-subject/domain lookup retrieves old propositions for revision.
+2. The reviser adds, confirms, replaces or supersedes propositions. Code validates evidence and versions; an LLM still determines semantic truth and relevance. Recency is based on supporting observations, never refreshed by reads. Optional exponential weights default off pending development validation; expiry and explicit correction operate separately.
+3. At a view refresh, the Builder extracts direct Food preferences once and shares that exact list across the three partitioned conditions. Cross-domain propositions either contribute nothing, finite `(feature, action)` entries, or NL clauses with a bounded auditor/repair loop. Private lineage links every derived entry to source versions. Refresh rebuilds affected output views from active memory, removing stale descendants; it is not yet an optimized incremental dependency engine.
+4. The Builder serializes fixed-capacity canonical memory, lineage and views; encrypts each view under its own key; and writes fixed-count blocks through Path ORAM. Updates fail on overflow. All I/O is counted. Reads and writes have separately fixed operation budgets. This does not conceal scheduling, cold-cache metadata reads, or inference duration.
+5. The Ranker fetches only an authorized view. It receives no source evidence or view-encryption key. It ranks supplied candidates and returns IDs. `RANK_LAST` deterministically demotes matches according to a shared candidate-feature map; feature recognition itself is empirical.
+
+For offline replay, memory is updated batch by batch and views are built once at the prediction cutoff. Dirty or expired views cannot be served. Live ingestion defaults to refreshing after each batch. A scheduled expiry worker is still needed for continuous serving. The current service condition is pinned at construction; alternate conditions and Full GUM are available only to the offline experiment harness.
+
+The latest five-user fixture run is `results/dry-run-depth10-v2/report.json`; v1 is retained. Its 69 observations formed 11 batches and completed all four conditions. No fixture ranking is eligible for quality scoring. The final local suite passed 37 tests, and static checks passed.
+
+`python -m bento.eval.service_smoke` also passed with separate Builder and Ranker OS processes communicating over localhost HTTP. Temporary test keys were supplied by the test controller, with no attestation claim. The Ranker process received no grant-signing key. This test uses fictional input and terminates both processes on success or failure.
+
+## Evaluation definition
+
+The primary conditions remain Full GUM, No Cascade, Compositional Enum Cascade, and Audited NL Cascade. Shared memory, direct preferences, candidates, feature extraction, ranking model, decoding and output shape are held constant. Full GUM is a reference condition, not a guaranteed upper bound.
+
+- Amazon: binary held-out-positive NDCG@5, Hit@5 and MRR. Unreviewed alternatives are unobserved, not verified dislikes. Failures remain in the denominator. Paired confidence intervals resample users.
+- Controlled suite: 20 pairs, comprising four useful enum-expressible, four useful conditional, six irrelevant and six temporal correction/extension cases. Pair members have identical candidates and task; one source observation changes. Labels are authored scenario assumptions and need human review before evaluation. The enum vocabulary was not pruned to force an NL advantage.
+- Controlled scoring additionally reports useful/irrelevant/temporal groups, whether both sides follow the appropriate change, and ranking stability for irrelevant changes. Confidence intervals resample pairs, not individual pair members.
+- Privacy: output attackers see public candidates and returned IDs; compare with a candidate-only attacker. Store guesses for separate semantic scoring against evaluator-only source facts. Do not count an auditor's failed guess as a privacy proof. An independent attacker/model configuration and scoring rubric must be frozen before the held-out run.
+
+The runner records per-stage inference attempts/tokens/latency when supplied live clients, each serialized view's size, and aggregate ORAM I/O. Its disk contains all four research conditions simultaneously. Report that aggregate as harness overhead; compare per-view occupancy separately. Equal fixed view capacities intentionally have equal allocated storage, even when enum payloads are smaller.
+
+The generator is `bento.eval.counterfactuals`; output is `data/counterfactual-v1/`. Test fixtures are separate from these held-out examples. No quality result exists yet.
+
+## Concrete five-user pilot workload
+
+`bento.eval.execution_plan` produces `results/pilot-v1/execution-plan.json`. Batch counts are 2, 2, 3, 2, 2. The bound includes proposals, possible revisions, direct construction, both cascade modes, one NL repair/re-audit, common candidate features, four rankings and five attacker calls per user:
+
+- At most 97 logical model calls; at most 194 HTTP attempts with two attempts per call.
+- At most 397,312 generated tokens with a 2,048-token attempt limit. This is a pessimistic cap, not a prediction.
+- Known proposal prompts range from 388 to 1,940 tokens; candidate-feature prompts range from 3,299 to 6,660. Other prompt sizes depend on generated memory and are checked at runtime.
+
+Cloud price quotes, account/project identifiers, budget allocation and absolute deadlines belong in ignored `pilot.json` and `LOCAL_RUNBOOK.md`. Model loading, attestation, idle GPU time, retries, disks and cleanup all count toward spending.
+
+## Remaining execution gates
+
+1. Finish the deployment harness: pin/build the inference image and model revision; connect the local service interfaces to the frozen-data runner across separate Builder and Ranker processes; keep evaluator labels on the controller.
+2. Wire attested session establishment and key release. `bento/attestation.py` verifies signed claims and binds an ephemeral channel key; local signed-fixture tests are not evidence of successful hardware attestation.
+3. Refresh GCP login and read-only quota/region checks. Build the dedicated identity/network plan, absolute shutdown deadline and independently tested cleanup commands. Docker's local daemon was not running at the last check.
+4. Produce the final dated two-GPU cost envelope, image digest and exact commands for review. Do not provision or call paid inference before that review.
+5. Run five development users, inspect memory/cascades without held-out labels, record actual throughput and complete-system overhead, then revise the full-evaluation estimate. Freeze prompts/schema/batching/attacker settings before the held-out runs.
+
+Deployments should follow Google's [Confidential Space workload documentation](https://docs.cloud.google.com/confidential-computing/confidential-space/docs/deploy-workloads) and [external-resource attestation guidance](https://docs.cloud.google.com/confidential-computing/confidential-space/docs/connect-external-resources). The verifier's strict GPU policy requires approved driver/vBIOS values from a verified deployment. No secrets should be released simply because a VM was created with a confidential-compute flag.
+
+## Provenance and scope
+
+The propose/retrieve/revise workflow is adapted conceptually from public [GeneralUserModels/gum](https://github.com/GeneralUserModels/gum/tree/3317d94b330276068355982ff982a25857d369d2). Bento's prompts are independently authored for timestamped review observations and controlled view release. No claim is made that this exactly reproduces the original GUM system or its email backend.
+
+ORAM and AEAD protect specified storage/channel contents under their assumptions. Partition grants enforce access boundaries. Enums constrain payload syntax. None of these proves semantic non-inference from preferences or recommendation outputs. Whole-state rollback, internal TEE side channels, adaptive malicious-app probing and end-to-end traffic analysis remain outside the implemented guarantees.

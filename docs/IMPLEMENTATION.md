@@ -2,6 +2,12 @@
 
 Continue from the category-audit and storage prototype. Preserve the four primary conditions: Full GUM, direct Food with no cascades, the same direct Food with enum cascades, and the same direct Food with audited NL cascades. Full GUM is a reference, not an assured quality upper bound. Synthetic outcomes and Amazon observed positives answer different questions.
 
+## Current status
+
+Steps 1–8 now have local implementations and verification. Both full candidate-preparation runs are complete; the ten-review floor is selected. The four-condition fixture replay and two-process localhost service test pass. The controlled suite is authored but still needs label review before a live run. Step 9 has an exact workload plan and a provisional private cost envelope; production packaging, attested session integration, live cloud checks and cleanup verification remain pending. See [EXECUTION.md](EXECUTION.md) for evidence and limitations. No billable experiment has run.
+
+## Ordered plan
+
 1. Require strict readiness booleans, positive finite resource bounds, and schema/prompt hashes computed from disk. Document implemented and planned components separately. Keep account identifiers, approved amounts, and price quotes in ignored local files.
 2. Reuse the read-only Health and Household audit. Prepare complete histories and matched candidates for both depth floors (8 and 10), exclude inspected users, and keep outputs versioned. Select the depth floor before measuring recommendation gains. A maximum history count excludes users; it must not truncate retained histories. All-target-review exclusions use future review existence only for offline candidate filtering, never as model input.
 3. Pin the target tokenizer revision and audit histories, candidate attributes, and chronological micro-batches. Compare one-review batches with review-count and token-budget limits. Choose a common batching policy on development data, before the paid pilot. Never merge across the prediction cutoff or drop an oversized review silently.
