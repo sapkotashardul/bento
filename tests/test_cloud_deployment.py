@@ -145,7 +145,7 @@ def test_launch_plan_pins_two_vms_and_deletes_at_same_deadline():
         )
 
 
-@pytest.mark.parametrize("failure", ["attestation", "case", None])
+@pytest.mark.parametrize("failure", ["attestation", "case", "startup", None])
 def test_controller_attests_both_before_config_and_preserves_failures(
     tmp_path, failure
 ):
@@ -195,7 +195,9 @@ def test_controller_attests_both_before_config_and_preserves_failures(
             return httpx.Response(
                 200,
                 json={
-                    "state": "ready",
+                    "state": "failed"
+                    if failure == "startup" and path == "/status"
+                    else "ready",
                     "case_id": payload.get("case_id"),
                     "stopping": True,
                 },
@@ -206,7 +208,7 @@ def test_controller_attests_both_before_config_and_preserves_failures(
 
     out = tmp_path / "results"
     if failure:
-        with pytest.raises((ValueError, TimeoutError)):
+        with pytest.raises((ValueError, TimeoutError, RuntimeError)):
             controller.execute(
                 plan,
                 controller_key=key_path,
@@ -230,6 +232,12 @@ def test_controller_attests_both_before_config_and_preserves_failures(
     report = json.loads((out / "report.json").read_text())
     assert len(report["cases"]) == 5
     assert report["vm_cleanup_required"] is True
+    overheads = json.loads((out / "overheads.json").read_text())
+    assert overheads["cases"] == 5
+    assert overheads["cost"]["status"] == "not_measured"
+    if failure == "startup":
+        assert not any(path == "/research/run" for _, path in events)
+        assert overheads["completed_users"] == 0
     assert events[:2] == [("builder", "attest"), ("ranker", "attest")]
     if failure == "attestation":
         assert not any(path == "/configure" for _, path in events)

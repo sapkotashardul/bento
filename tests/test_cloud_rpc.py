@@ -89,6 +89,19 @@ def test_controller_authenticated_encrypted_rpc_and_replay(evidence):
         client.connect()
         assert client.post("/run", {"secret": "private"}).json() == {"reply": "private"}
         assert received == [("controller", "/run", {"secret": "private"})]
+        from bento.batching import wire_json
+
+        stats = client.measurements.snapshot()
+        assert stats["phases"]["handshake"]["requests"] == 2
+        assert (
+            stats["phases"]["research"]["request_body_bytes"]
+            == len(
+                wire_json({"path": "/run", "payload": {"secret": "private"}}).encode()
+            )
+            + 24
+        )
+        assert "private" not in json.dumps(stats)
+
         with pytest.raises(ValueError, match="single_use"):
             client.connect()
         # Replayed counter/ciphertext cannot dispatch a second model request.
@@ -242,6 +255,10 @@ def test_complete_service_chain_uses_mutual_attestation(
     def initialize(self):
         self.model = FixtureModel()
         self.model.attempts = 0
+        import threading
+
+        self.model.lock = threading.Lock()
+        self.model.records = []
         self.install_services(
             FeatureSchema(root / "schemas/food-v1.json"),
             SimpleNamespace(count=lambda s: len(s.split())),
@@ -310,6 +327,34 @@ def test_complete_service_chain_uses_mutual_attestation(
         assert workloads["ranker"].model.calls["features"] == 1
         assert workloads["ranker"].model.calls["rank"] == 4
         assert not (root / "unused-results").exists()
+        # Metrics travel only over the attested controller channel. They contain
+        # counters, not observations, keys, view text, or raw inference records.
+        metrics = {
+            role: c.post("/metrics", {}).json() for role, c in controllers.items()
+        }
+        assert metrics["builder"]["shared_storage"]["physical_io_bytes"] > 0
+        assert (
+            metrics["ranker"]["outbound_peer_rpc"]["phases"]["research"]["requests"]
+            == 4
+        )
+        assert "view_key" not in json.dumps(metrics)
+        from bento.eval.overheads import summarize, write_report
+
+        result["model_mode"] = "fixture"
+        report = {
+            "cases": [result],
+            "cloud_measurements": {
+                "services": metrics,
+                "controller_rpc": {
+                    role: c.measurements.snapshot() for role, c in controllers.items()
+                },
+            },
+        }
+        (tmp_path / "report.json").write_text(json.dumps(report, indent=2))
+        write_report(summarize(report), tmp_path)
+        # Peer identity may not export controller telemetry.
+        with pytest.raises(httpx.HTTPStatusError):
+            workloads["builder"].peer.post("/metrics", {})
         # A controller cannot use the peer-only endpoint to fetch Full GUM.
         with pytest.raises(httpx.HTTPStatusError):
             controllers["builder"].post(

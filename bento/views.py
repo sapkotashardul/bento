@@ -24,6 +24,12 @@ class PrivateViewStore:
         self.oram, self.lock = oram, threading.RLock()
         self.records = {}
         self.failed = False
+        self.measurements = {
+            "view_block_accesses": 0,
+            "padding_block_accesses": 0,
+            "written_json_bytes": 0,
+            "written_reserved_bytes": 0,
+        }
         offset = 0
         self.chunk_bytes = oram.payload_bytes - 28
         if self.chunk_bytes < 8:
@@ -55,6 +61,7 @@ class PrivateViewStore:
             if len({user for user, _ in updates}) > 1:
                 raise ValueError("one_user_per_view_update")
             operations, versions = [], {}
+            json_bytes, reserved_bytes = 0, 0
             # Complete validation/serialization before any write.
             for (user, view), value in sorted(updates.items()):
                 record = self.records[(user, view)]
@@ -64,6 +71,8 @@ class PrivateViewStore:
                 if len(plain) > count * self.chunk_bytes:
                     raise CapacityError("view_capacity")
                 plain = plain.ljust(count * self.chunk_bytes, b"\0")
+                json_bytes += len(raw)
+                reserved_bytes += len(plain)
                 version = record["version"] + 1
                 for index, address in enumerate(record["addresses"]):
                     nonce = secrets.token_bytes(12)
@@ -80,6 +89,12 @@ class PrivateViewStore:
             except Exception:
                 self.failed = True
                 raise
+            self.measurements["view_block_accesses"] += len(operations)
+            self.measurements["padding_block_accesses"] += self.write_budget - len(
+                operations
+            )
+            self.measurements["written_json_bytes"] += json_bytes
+            self.measurements["written_reserved_bytes"] += reserved_bytes
             for key, version in versions.items():
                 self.records[key]["version"] = version
 
@@ -92,6 +107,10 @@ class PrivateViewStore:
                 blocks = self.oram.batch(
                     [(address, None) for address in record["addresses"]],
                     budget=self.read_budget,
+                )
+                self.measurements["view_block_accesses"] += len(record["addresses"])
+                self.measurements["padding_block_accesses"] += self.read_budget - len(
+                    record["addresses"]
                 )
                 if record["version"] == 0:
                     return None

@@ -129,6 +129,8 @@ class ScheduledViewStore:
                 {
                     "slot": self.completed_slots,
                     "kind": kind,
+                    "dummy_slot": future is None,
+                    "request_failed": error is not None,
                     "scheduled_at": scheduled_at,
                     "started_at": started,
                     "duration_seconds": time.monotonic() - started,

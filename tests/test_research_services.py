@@ -164,7 +164,16 @@ def test_remote_matches_local_and_builds_views_once(services, tmp_path):
                 result["conditions"][condition]["order"]
                 == local["conditions"][condition]["order"]
             )
-            assert result["view_storage"][condition] == local["view_storage"][condition]
+            remote = result["view_storage"][condition]
+            assert {k: remote[k] for k in local["view_storage"][condition]} == local[
+                "view_storage"
+            ][condition]
+            assert (
+                remote["view_frame_bytes"]
+                == remote["view_wrapper_bytes"]
+                + remote["view_padding_and_encryption_bytes"]
+            )
+            assert remote["view_frame_bytes"] == sizes[-1]
         assert "PRIVATE_REVIEW_TITLE" not in response.text
         assert "Source observation" not in response.text
         assert not (tmp_path / "builder-results").exists()

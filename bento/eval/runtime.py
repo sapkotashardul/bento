@@ -64,12 +64,22 @@ class SharedRuntime:
         lock = self.scheduler._tick_lock if self.scheduler else nullcontext()
         with lock:
             return {
+                "schedule_failed": self.scheduler.failed if self.scheduler else False,
                 "logical_accesses": self.oram.accesses,
+                **self.private_store.measurements,
                 "physical_io_bytes": sum(row[2] for row in self.oram.disk.trace),
                 "disk_bytes": self.oram.disk.path.stat().st_size,
                 "write_budget": self.store.write_budget,
                 "read_budget": self.store.read_budget,
                 "max_stash": self.oram.max_stash,
+                "dummy_slots": sum(t["dummy_slot"] for t in self.scheduler.trace)
+                if self.scheduler
+                else 0,
+                "dummy_slot_io_bytes": sum(
+                    t["disk_io_bytes"] for t in self.scheduler.trace if t["dummy_slot"]
+                )
+                if self.scheduler
+                else 0,
                 "scheduled_slots": self.scheduler.completed_slots
                 if self.scheduler
                 else 0,

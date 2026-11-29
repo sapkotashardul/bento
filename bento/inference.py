@@ -117,6 +117,7 @@ class HttpJsonModel:
                 )
                 response.raise_for_status()
                 body = response.json()
+                record["usage"] = body.get("usage")
                 choice = body["choices"][0]
                 if choice.get("finish_reason") != "stop":
                     raise ValueError("incomplete_model_response")

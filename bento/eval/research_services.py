@@ -95,7 +95,13 @@ class ResearchViewFetcher:
             response = self.client.post(
                 "/research/view", {"case_id": case_id, "condition": condition}
             )
-            record = json.loads(self.receiver.open(response.content))
+            raw = self.receiver.open(response.content)
+            record = json.loads(raw)
+            record["capacity"].update(
+                view_frame_bytes=len(response.content),
+                view_wrapper_bytes=len(raw),
+                view_padding_and_encryption_bytes=len(response.content) - len(raw),
+            )
             if record["case_id"] != case_id or record["condition"] != condition:
                 raise ValueError("research_view_binding")
             return record

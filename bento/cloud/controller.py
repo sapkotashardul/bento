@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from bento.cloud.rpc import AttestedClient
 from bento.cloud.workload import parse_policy
 from bento.cascades import CONDITIONS
+from bento.eval.overheads import summarize, write_report
 
 
 def execute(plan, *, controller_key, inputs, out, client_factory=AttestedClient):
@@ -32,6 +33,9 @@ def execute(plan, *, controller_key, inputs, out, client_factory=AttestedClient)
     key = Ed25519PrivateKey.from_private_bytes(Path(controller_key).read_bytes())
     clients = {}
     results = []
+    started = time.monotonic()
+    controller_times = {}
+    metrics = {}
     try:
         # Do not move configuration/data release into this loop.
         for role in ("builder", "ranker"):
@@ -43,6 +47,8 @@ def execute(plan, *, controller_key, inputs, out, client_factory=AttestedClient)
                 controller_key=key,
             )
             clients[role].connect()
+        controller_times["attest_both_seconds"] = time.monotonic() - started
+        startup_started = time.monotonic()
         view_key = secrets.token_hex(32)
         run_id = secrets.token_hex(16)
         for role, client in clients.items():
@@ -73,6 +79,9 @@ def execute(plan, *, controller_key, inputs, out, client_factory=AttestedClient)
             time.sleep(5)
         else:
             raise TimeoutError("model_startup_deadline")
+        controller_times["configure_to_both_ready_seconds"] = (
+            time.monotonic() - startup_started
+        )
         for case in cases:
             if time.time() >= plan["expires_at"] - 60:
                 raise TimeoutError("experiment_deadline")
@@ -115,14 +124,29 @@ def execute(plan, *, controller_key, inputs, out, client_factory=AttestedClient)
         shutdown = {}
         for role, client in clients.items():
             try:
+                metrics[role] = client.post("/metrics", {}).json()
+            except Exception as exc:
+                metrics[role] = {"unavailable": type(exc).__name__}
+            try:
                 shutdown[role] = client.post("/shutdown", {}).json()
             except Exception:
                 shutdown[role] = {"stopping": False, "external_cleanup_required": True}
             client.close()
+        controller_times["controller_elapsed_seconds"] = time.monotonic() - started
+        communication = {
+            role: client.measurements.snapshot()
+            for role, client in clients.items()
+            if hasattr(client, "measurements")
+        }
         (out / "report.json").write_text(
             json.dumps(
                 {
                     "cases": results,
+                    "cloud_measurements": {
+                        "services": metrics,
+                        "controller_seconds": controller_times,
+                        "controller_rpc": communication,
+                    },
                     "service_shutdown": shutdown,
                     "vm_cleanup_required": True,
                     "scope": "Workload shutdown is not VM deletion. Execute the reviewed external cleanup and verify inventory.",
@@ -131,6 +155,7 @@ def execute(plan, *, controller_key, inputs, out, client_factory=AttestedClient)
             )
             + "\n"
         )
+        write_report(summarize(json.loads((out / "report.json").read_text())), out)
     return results
 
 

@@ -6,6 +6,7 @@ controller has authenticated and configured this single-use workload.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import fields
 import json
 import os
@@ -23,6 +24,7 @@ import uvicorn
 
 from bento.attestation import AttestationPolicy
 from bento.batching import PinnedTokenizer, wire_json
+from bento.measurements import inference_summary
 from bento.cloud.model import prepare_model, require_tmpfs
 from bento.cloud.rpc import AttestedClient, RpcServer, create_rpc_app
 from bento.eval.research_services import (
@@ -131,6 +133,39 @@ class Workload:
         self.state_path = Path("/app-state/private-store")
         self.created = time.monotonic()
         self.server = None
+        self.phase_seconds = {}
+        self.ready_at = None
+
+    @contextmanager
+    def phase(self, name):
+        start = time.monotonic()
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.phase_seconds[name] = time.monotonic() - start
+
+    def metrics(self):
+        with self.lock:
+            value = {
+                "role": self.role,
+                "state": self.state,
+                "workload_alive_seconds": time.monotonic() - self.created,
+                "startup_phase_seconds": dict(self.phase_seconds),
+                "ready_elapsed_seconds": time.monotonic() - self.ready_at
+                if self.ready_at is not None
+                else None,
+                "scope": "Trusted controller-only measurements; not GPU utilization or VM billed lifetime.",
+            }
+        if self.model is not None:
+            with self.model.lock:
+                records = list(self.model.records)
+            value["inference"] = inference_summary(records)
+        if self.peer is not None:
+            value["outbound_peer_rpc"] = self.peer.client.measurements.snapshot()
+        if self.runtime is not None:
+            value["shared_storage"] = self.runtime.snapshot()
+        return value
 
     def configure(self, value):
         value = validate_config(value)
@@ -146,7 +181,8 @@ class Workload:
             scratch = Path("/run/bento")
             require_tmpfs(scratch)
             settings = json.loads((self.root / "deploy/inference.json").read_text())
-            prepare_model(self.root / "deploy/model-lock.json", scratch / "model")
+            with self.phase("model_download_and_hash_verification"):
+                prepare_model(self.root / "deploy/model-lock.json", scratch / "model")
             if self.stop.is_set() or time.time() >= self.config["expires_at"]:
                 raise ValueError("startup_deadline")
             api_key = secrets.token_urlsafe(32)
@@ -162,26 +198,31 @@ class Workload:
                 api_key,
                 *settings["vllm_args"],
             ]
-            self.model_process = subprocess.Popen(
-                command,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            with httpx.Client(timeout=5) as probe:
-                while (
-                    not self.stop.is_set() and time.time() < self.config["expires_at"]
-                ):
-                    if self.model_process.poll() is not None:
-                        raise ValueError("model_server_exited")
-                    try:
-                        if probe.get("http://127.0.0.1:8000/health").status_code == 200:
-                            break
-                    except httpx.HTTPError:
-                        pass
-                    self.stop.wait(2)
-                else:
-                    raise ValueError("model_startup_deadline")
+            with self.phase("model_process_start_to_health"):
+                self.model_process = subprocess.Popen(
+                    command,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                with httpx.Client(timeout=5) as probe:
+                    while (
+                        not self.stop.is_set()
+                        and time.time() < self.config["expires_at"]
+                    ):
+                        if self.model_process.poll() is not None:
+                            raise ValueError("model_server_exited")
+                        try:
+                            if (
+                                probe.get("http://127.0.0.1:8000/health").status_code
+                                == 200
+                            ):
+                                break
+                        except httpx.HTTPError:
+                            pass
+                        self.stop.wait(2)
+                    else:
+                        raise ValueError("model_startup_deadline")
             tokenizer = PinnedTokenizer(self.root / "tokenizer")
             self.model = HttpJsonModel(
                 "http://127.0.0.1:8000/v1",
@@ -199,19 +240,21 @@ class Workload:
             )
             schema = FeatureSchema(self.root / "schemas/food-v1.json")
             # One public call per service is included in the deployment attempt budget.
-            extract_candidate_features(
-                [
-                    {
-                        "id": "public-smoke",
-                        "title": "Fictional plain rice",
-                        "description": "A small bag of plain rice.",
-                    }
-                ],
-                schema,
-                "Food",
-                self.model,
-            )
-            self.install_services(schema, tokenizer, settings)
+            with self.phase("public_warmup"):
+                extract_candidate_features(
+                    [
+                        {
+                            "id": "public-smoke",
+                            "title": "Fictional plain rice",
+                            "description": "A small bag of plain rice.",
+                        }
+                    ],
+                    schema,
+                    "Food",
+                    self.model,
+                )
+            with self.phase("service_and_storage_initialization"):
+                self.install_services(schema, tokenizer, settings)
         except Exception as exc:
             with self.lock:
                 self.state, self.error = "failed", type(exc).__name__
@@ -259,6 +302,7 @@ class Workload:
                 enabled=True,
             )
         with self.lock:
+            self.ready_at = time.monotonic()
             self.state = "ready"
 
     async def dispatch(self, principal, path, payload):
@@ -285,6 +329,8 @@ class Workload:
                             else 0,
                         },
                     )
+            if path == "/metrics":
+                return response(200, self.metrics())
             if path == "/shutdown":
                 self.stop.set()
                 return response(200, {"stopping": True})

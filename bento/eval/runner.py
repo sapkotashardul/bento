@@ -42,9 +42,11 @@ def rank_conditions(
 ):
     """One feature pass, identical candidates, and four rankings in both runners."""
     result = {"conditions": {}, "view_storage": {}}
+    feature_started = time.monotonic()
     features = extract_candidate_features(
         case["candidates"], schema, "Food", ranker_model
     )
+    result["candidate_features_seconds"] = time.monotonic() - feature_started
     ranker = Ranker(ranker_model, None)
     for condition in CONDITIONS:
         start = time.monotonic()
@@ -55,6 +57,7 @@ def rank_conditions(
                 "serialized_bytes": len(wire_json(context).encode()),
                 **view_capacity(condition),
             }
+            ranking_started = time.monotonic()
             ranked = ranker.rank_context(
                 context, case["candidates"], case["task"], case["top_k"], features
             )
@@ -62,6 +65,7 @@ def rank_conditions(
                 "ok": True,
                 **ranked,
                 "retrieval_seconds": retrieval_seconds,
+                "ranking_seconds": time.monotonic() - ranking_started,
                 "seconds": time.monotonic() - start,
             }
             if attacker_model is not None:
@@ -145,6 +149,7 @@ def run_case(
         "model_mode": model_mode,
         "batch_policy": {"max_reviews": max_reviews, "max_tokens": max_batch_tokens},
         "batches": len(batches),
+        "batch_measurements": [],
         "conditions": {},
         "seconds": {},
         "errors": [],
@@ -161,7 +166,18 @@ def run_case(
     result["view_storage"] = {}
     try:
         for batch in batches:
-            builder.ingest(user, batch, refresh=False)
+            batch_start, batch_ok = time.monotonic(), False
+            try:
+                builder.ingest(user, batch, refresh=False)
+                batch_ok = True
+            finally:
+                result["batch_measurements"].append(
+                    {
+                        "seconds": time.monotonic() - batch_start,
+                        "ok": batch_ok,
+                        "observations": len(batch),
+                    }
+                )
         result["seconds"]["memory"] = time.monotonic() - started
         start = time.monotonic()
         builder.refresh(user, case["cutoff"])
@@ -219,8 +235,14 @@ def run_case(
                     key: after_storage[key] - before_storage[key]
                     for key in (
                         "logical_accesses",
+                        "view_block_accesses",
+                        "padding_block_accesses",
+                        "written_json_bytes",
+                        "written_reserved_bytes",
                         "physical_io_bytes",
                         "scheduled_slots",
+                        "dummy_slots",
+                        "dummy_slot_io_bytes",
                     )
                 },
                 "shared_users": len(runtime.users),

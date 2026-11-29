@@ -83,10 +83,13 @@ def test_snapshot_restores_tree_positions_and_stash(tmp_path):
 
 def test_reject_overflow_before_partial_batch(tmp_path):
     store = PathORAMStore(tmp_path / "disk", capacity=8, payload_bytes=8)
+    before = (tmp_path / "disk").read_bytes()
+    accesses = store.accesses
     with pytest.raises(CapacityError):
         store.batch([(0, b"ok"), (1, b"x" * 9)], budget=4)
+    assert (tmp_path / "disk").read_bytes() == before
+    assert store.accesses == accesses
     assert store.access(0) == b""
-    assert b"ok" not in (tmp_path / "disk").read_bytes()
     store.close()
 
 

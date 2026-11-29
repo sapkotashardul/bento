@@ -120,3 +120,7 @@ Raw datasets, frozen model inputs, evaluator labels, benchmark outputs, and loca
 - Shaikh et al., *Creating General User Models from Computer Use*, ACM UIST 2025 ([arXiv:2505.10831](https://arxiv.org/abs/2505.10831)).
 - Kaviani et al., *Opal: Private Memory for Personal AI*, 2026 ([arXiv:2604.02522](https://arxiv.org/abs/2604.02522)).
 - Hou et al., *Amazon Reviews 2023* ([dataset site](https://amazon-reviews-2023.github.io/)).
+
+## Overhead reporting
+
+See [MEASUREMENTS.md](docs/MEASUREMENTS.md) for startup, inference, storage, communication, and cost accounting; local reproduction; and measurement limits. The cloud controller and local service replay emit `overheads.json` and `OVERHEADS.md`. New instrumentation requires rebuilding images before deployment.

@@ -54,8 +54,16 @@ def serve(
             self.records = []
 
         def complete(self, stage, payload):
+            started = time.monotonic()
             value = super().complete(stage, payload)
-            self.records.append({"stage": stage, "ok": True, "mode": "fixture"})
+            self.records.append(
+                {
+                    "stage": stage,
+                    "ok": True,
+                    "mode": "fixture",
+                    "seconds": time.monotonic() - started,
+                }
+            )
             return value
 
     root, model = Path(directory), RecordedFixture()
@@ -64,6 +72,8 @@ def serve(
     clients = []
     try:
         if role == "builder":
+            # Load the tokenizer before starting the active storage schedule.
+            tokenizer = PinnedTokenizer(tokenizer_path)
             runtime = SharedRuntime(
                 users,
                 path=root / "shared-store",
@@ -71,7 +81,6 @@ def serve(
                 schema=schema,
                 storage_interval=storage_interval,
             )
-            tokenizer = PinnedTokenizer(tokenizer_path)
             peer = ResearchClient(f"http://127.0.0.1:{ports['ranker']}", builder_token)
             clients.append(peer)
             app = create_research_builder_app(
@@ -257,6 +266,9 @@ def main():
         "scope": "Scripted models, ephemeral fixture keys, no attestation. Controller RPCs are unpaced local HTTP. Only Builder-to-Ranker views use the fixed-size encrypted channel. Production padded uploads are tested separately. No cloud or paid inference.",
     }
     (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    from bento.eval.overheads import summarize, write_report
+
+    write_report(summarize(report), args.out)
     print(
         json.dumps(
             {k: v for k, v in report.items() if k not in {"cases", "shared_storage"}}

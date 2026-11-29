@@ -32,6 +32,7 @@ from bento.attestation import (
     session_keys,
     verify_live,
 )
+from bento.measurements import RpcMeasurements
 from bento.batching import wire_json
 from bento.channel_setup import _unhex32
 
@@ -274,6 +275,17 @@ class AttestedClient:
         self.owns_client = client is None
         self.lock, self.connected, self.failed = threading.Lock(), False, False
         self.started = False
+        self.measurements = RpcMeasurements()
+
+    def _send(self, phase, path, *, json=None, content=None):
+        raw = wire_json(json).encode() if json is not None else content
+        headers = {"Content-Type": "application/json"} if json is not None else {}
+        started, response = time.monotonic(), None
+        try:
+            response = self.client.post(self.url + path, content=raw, headers=headers)
+            return response
+        finally:
+            self.measurements.add(phase, len(raw), response, time.monotonic() - started)
 
     def connect(self):
         if self.started:
@@ -285,8 +297,9 @@ class AttestedClient:
             serialization.Encoding.Raw, serialization.PublicFormat.Raw
         )
         try:
-            reply = self.client.post(
-                self.url + "/hello",
+            reply = self._send(
+                "handshake",
+                "/hello",
                 json={
                     "challenge": challenge.hex(),
                     "client_public": public.hex(),
@@ -346,8 +359,10 @@ class AttestedClient:
                     profile_digest=profile(kind),
                 )
                 proof = {"token": request_workload_token(self.policy.audience, binding)}
-            response = self.client.post(
-                self.url + "/finish/" + ident, content=self.sender.seal("finish", proof)
+            response = self._send(
+                "handshake",
+                "/finish/" + ident,
+                content=self.sender.seal("finish", proof),
             )
             response.raise_for_status()
             if self.receiver.open("finish", response.content) != {
@@ -367,8 +382,12 @@ class AttestedClient:
                 raise ValueError("rpc_not_verified")
             try:
                 raw = self.sender.seal("rpc", {"path": path, "payload": payload})
-                response = self.client.post(
-                    self.url + "/rpc/" + self.ident, content=raw
+                response = self._send(
+                    "control"
+                    if path in {"/configure", "/status", "/metrics", "/shutdown"}
+                    else "research",
+                    "/rpc/" + self.ident,
+                    content=raw,
                 )
                 response.raise_for_status()
                 value = self.receiver.open("rpc", response.content)
