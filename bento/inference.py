@@ -1,0 +1,133 @@
+"""Bounded model interface; explicit live opt-in, no network at import time."""
+
+from __future__ import annotations
+
+from collections import deque
+import json
+from pathlib import Path
+import time
+from urllib.parse import urlparse
+
+from bento.batching import wire_json
+
+
+class ScriptedModel:
+    """Contract fixtures, never a quality-evaluation model."""
+
+    def __init__(self, responses):
+        self.responses = deque(responses)
+        self.calls = []
+
+    def complete(self, stage, payload):
+        self.calls.append((stage, payload))
+        expected, response = self.responses.popleft()
+        if stage != expected:
+            raise AssertionError((stage, expected))
+        return response
+
+
+class HttpJsonModel:
+    def __init__(
+        self,
+        endpoint,
+        model_name,
+        prompts_dir,
+        *,
+        live=False,
+        max_calls=100,
+        max_attempts=2,
+        max_new_tokens=2048,
+        timeout=120,
+        api_key=None,
+        tokenizer=None,
+        context_limit=32768,
+    ):
+        if not live:
+            raise ValueError("live_inference_requires_explicit_opt_in")
+        url = urlparse(endpoint)
+        if url.scheme != "https" and not (
+            url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost", "::1"}
+        ):
+            raise ValueError("inference_transport_requires_tls_or_loopback")
+        if any(
+            type(x) is not int or x < 1
+            for x in (max_calls, max_attempts, max_new_tokens, context_limit)
+        ):
+            raise ValueError("inference_limits")
+        import httpx
+
+        self.client = httpx.Client(
+            timeout=timeout,
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+        )
+        self.endpoint = endpoint.rstrip("/") + "/chat/completions"
+        self.model_name, self.prompts_dir = model_name, Path(prompts_dir)
+        self.max_calls, self.max_attempts, self.max_new_tokens = (
+            max_calls,
+            max_attempts,
+            max_new_tokens,
+        )
+        self.tokenizer, self.context_limit = tokenizer, context_limit
+        self.attempts = 0
+        self.records = []
+
+    def complete(self, stage, payload):
+        if stage not in {
+            "propose",
+            "revise",
+            "direct",
+            "enum",
+            "cascade",
+            "audit",
+            "rank",
+            "attacker",
+            "features",
+        }:
+            raise ValueError("unknown_inference_stage")
+        prompt = (self.prompts_dir / f"{stage}.txt").read_text()
+        if self.tokenizer is None:
+            raise ValueError("live_token_budget_requires_pinned_tokenizer")
+        tokens = self.tokenizer.count(self.tokenizer.chat(prompt, payload))
+        if tokens + self.max_new_tokens > self.context_limit:
+            raise ValueError("prompt_exceeds_context_budget")
+        error = None
+        for _ in range(self.max_attempts):
+            if self.attempts >= self.max_calls:
+                raise ValueError("inference_attempt_budget_exhausted")
+            self.attempts += 1
+            start = time.monotonic()
+            record = {"stage": stage, "input_tokens": tokens, "attempt": self.attempts}
+            try:
+                response = self.client.post(
+                    self.endpoint,
+                    json={
+                        "model": self.model_name,
+                        "messages": [
+                            {"role": "system", "content": prompt},
+                            {"role": "user", "content": wire_json(payload)},
+                        ],
+                        "temperature": 0,
+                        "max_tokens": self.max_new_tokens,
+                        "response_format": {"type": "json_object"},
+                    },
+                )
+                response.raise_for_status()
+                body = response.json()
+                choice = body["choices"][0]
+                if choice.get("finish_reason") != "stop":
+                    raise ValueError("incomplete_model_response")
+                value = json.loads(choice["message"]["content"])
+                if type(value) is not dict:
+                    raise ValueError("model_response_not_object")
+                record.update(ok=True, usage=body.get("usage"))
+                return value
+            except Exception as exc:
+                error = exc
+                record.update(ok=False, error=type(exc).__name__)
+            finally:
+                record["seconds"] = time.monotonic() - start
+                self.records.append(record)
+        raise RuntimeError("bounded_inference_failed") from error
+
+    def close(self):
+        self.client.close()
