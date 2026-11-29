@@ -139,6 +139,25 @@ The runner records per-stage inference attempts/tokens/latency when supplied liv
 
 The generator is `bento.eval.counterfactuals`; output is `data/counterfactual-v1/`. Test fixtures are separate from these held-out examples. No quality result exists yet.
 
+## Screenshot-to-recommendation end-to-end evaluation (planned)
+
+Add a small end-to-end demonstration and performance evaluation alongside the Amazon and controlled counterfactual evaluations. Its purpose is to demonstrate the deployed computer-activity pipeline and measure its practical cost. It is not a separate evaluation of image-reading accuracy; no manually transcribed observation baseline is required.
+
+Pipeline: computer captures a screenshot → encrypted upload after Builder attestation → Builder TEE extracts observations from the image → constructs or revises natural-language GUM propositions → updates direct views and cascades → commits encrypted views through Path ORAM → Ranker TEE retrieves the authorized view and ranks app-provided candidates → app receives recommendation IDs.
+
+Use a small, fixed set of reviewable screen-activity sequences, including a later screenshot that changes earlier information. Record the sequence and capture policy so the demonstration is reproducible. Show selected examples of the extracted propositions, resulting view updates/cascades and final recommendations. These examples illustrate behavior; they are not held-out recommendation-quality results.
+
+Measure:
+
+- **Update latency:** screenshot capture to committed view update, with capture/encoding, upload, queueing, visual processing, GUM update/cascade and storage stages separated where measurable. Use the laptop's capture-to-acknowledgment clock for the end-to-end measurement rather than subtracting unsynchronized laptop/cloud timestamps.
+- **Recommendation latency:** app request to returned ranking, including retrieval and ranking. Issue the request after the relevant update is acknowledged as committed.
+- **Cost and overhead:** original screenshot bytes, transmitted bytes including framing/padding where implemented, image/input/output token usage where reported by the backend, model processing time, ORAM I/O and dummy work. Report startup/model loading separately from steady-state requests; estimate dollars from measured resource lifetimes rather than equating tokens with GPU cost.
+- **Completion and failures:** report all attempted sequences, failed uploads/updates/rankings and any size-limit rejection. Do not silently omit large screenshots or failed sequences.
+
+Implementation remains pending: the current deployment disables image inputs, and the five-development-user pilot takes review text. Enable bounded multimodal input, connect screenshot upload and visual observation extraction to the existing Builder update path, and add the relevant measurements before running this evaluation. Encryption of uploads alone does not establish traffic-analysis resistance; describe the transport actually used.
+
+This adds an end-to-end deployment evaluation, not a new primary recommendation condition. Amazon and counterfactuals remain the controlled comparisons for recommendation quality and cascade/privacy behavior. Choose the screenshot sequence count and additional runtime allocation after the text pilot supplies throughput and cost measurements; include them in the full-evaluation budget review.
+
 ## Concrete five-user pilot workload
 
 `bento.eval.execution_plan` produces `results/pilot-v1/execution-plan.json`. Batch counts are 2, 2, 3, 2, 2. The bound includes proposals, possible revisions, direct construction, both cascade modes, one NL repair/re-audit, common candidate features, four rankings and five attacker calls per user:
