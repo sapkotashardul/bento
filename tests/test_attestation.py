@@ -43,7 +43,11 @@ def attestation_material(binding="a" * 64):
         "dbgstat": "disabled-since-boot",
         "secboot": True,
         "google_service_accounts": ["service"],
-        "tdx": [{"gcp_attester_tcb_status": "UpToDate"}],
+        "tdx": {
+            "gcp_attester_tcb_status": "UpToDate",
+            "gcp_attester_tcb_date": "2025-05-14T00:00:00Z",
+            "tcb_evaluation_data_number": 19,
+        },
         "submods": {
             "gce": {
                 "project_id": "test-project",
@@ -108,6 +112,39 @@ def test_signed_attestation_rejects_wrong_channel_image_and_gpu_mode():
             policy,
             binding,
         )
+
+
+def test_tdx_live_object_and_documented_array_require_every_status_up_to_date():
+    key, policy, claims = attestation_material()
+
+    def verify(tdx):
+        value = deepcopy(claims)
+        value["tdx"] = tdx
+        return _verify_with_trusted_key(
+            jwt.encode(value, key, algorithm="RS256"),
+            key.public_key(),
+            policy,
+            "a" * 64,
+        )
+
+    good = claims["tdx"]
+    for tdx in (good, [good], [good, good]):
+        assert verify(tdx)["tdx"] == tdx
+    for tdx in (
+        None,
+        {},
+        [],
+        "UpToDate",
+        ["UpToDate"],
+        True,
+        {"gcp_attester_tcb_status": "OutOfDate"},
+        {"gcp_attester_tcb_status": "Revoked"},
+        [good, {"gcp_attester_tcb_status": "OutOfDate"}],
+        [good, {}],
+        [good, None],
+    ):
+        with pytest.raises(ValueError, match="attestation_tdx_tcb"):
+            verify(tdx)
 
 
 def test_channel_keys_agree_separate_directions_and_bind_role():

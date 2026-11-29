@@ -158,8 +158,19 @@ def _verify_with_trusted_key(token, trusted_key, policy, expected_binding):
         or device.get("vbios_version") not in policy.vbios_versions
     ):
         raise ValueError("attestation_gpu_identity")
-    if not claims.get("tdx") or any(
-        t.get("gcp_attester_tcb_status") != "UpToDate" for t in claims["tdx"]
+    # Google currently emits a single object; its token-claims reference also
+    # documents an array. Accept either shape, requiring every component to
+    # report the same approved status. Malformed/empty evidence fails closed.
+    tdx = claims.get("tdx")
+    components = [tdx] if type(tdx) is dict else tdx
+    if (
+        type(components) is not list
+        or not components
+        or any(
+            type(component) is not dict
+            or component.get("gcp_attester_tcb_status") != "UpToDate"
+            for component in components
+        )
     ):
         raise ValueError("attestation_tdx_tcb")
     return claims
