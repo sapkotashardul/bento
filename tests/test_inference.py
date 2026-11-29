@@ -123,9 +123,14 @@ def test_compact_json_request_has_bounded_whitespace(monkeypatch):
     model.complete("cascade", {"propositions": [{"id": "p000001"}]})
     spec = captured[2]["response_format"]["json_schema"]["schema"]
     assert spec["required"] == ["entries"] and spec["additionalProperties"] is False
+    assert spec["properties"]["entries"]["maxItems"] == 16
     item = spec["properties"]["entries"]["items"]
     assert item["required"] == ["text", "parents"] and item["additionalProperties"] is False
     assert item["properties"]["parents"]["items"]["enum"] == ["p000001"]
+    assert captured[2]["temperature"] == 0.3
+    assert captured[2]["top_p"] == 0.8
+    assert captured[2]["presence_penalty"] == 0.8
+    assert "frequency_penalty" not in captured[2]
 
     model.complete(
         "enum",
@@ -135,6 +140,7 @@ def test_compact_json_request_has_bounded_whitespace(monkeypatch):
         },
     )
     enum_spec = captured[3]["response_format"]["json_schema"]["schema"]
+    assert enum_spec["properties"]["entries"]["maxItems"] == 16
     enum_item = enum_spec["properties"]["entries"]["items"]
     assert enum_item["required"] == ["feature", "action", "parents"]
     assert enum_item["properties"]["feature"]["enum"] == ["package.bulk_pack", "texture.soft"]
@@ -146,4 +152,13 @@ def test_compact_json_request_has_bounded_whitespace(monkeypatch):
     order_spec = rank_spec["properties"]["order"]
     assert order_spec["minItems"] == 3 and order_spec["maxItems"] == 3
     assert order_spec["items"]["enum"] == ["g00", "g01", "g02"]
+    assert captured[4]["temperature"] == 0.2
+    assert captured[4]["presence_penalty"] == 0.4
+
+    model.complete("attacker", {"candidates": [{"id": "g00"}]})
+    att_spec = captured[5]["response_format"]["json_schema"]["schema"]
+    assert att_spec["required"] == ["guesses", "confidence"]
+    assert att_spec["properties"]["guesses"]["maxItems"] == 5
+    assert "minItems" not in att_spec["properties"]["guesses"]
+    assert captured[5]["presence_penalty"] == 0.8
     model.close()

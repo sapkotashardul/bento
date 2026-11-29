@@ -1,8 +1,11 @@
 """Shared direct preferences and alternative cross-domain release mechanisms."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from copy import deepcopy
 from datetime import datetime, timezone
+
+from bento.inference import ScriptedModel
 
 CONDITIONS = ("full_gum", "no_cascade", "enum_cascade", "audited_nl_cascade")
 
@@ -88,59 +91,79 @@ def construct_views(
         "direct": direct_text,
     }
     if cross_sources:
-        try:
-            enum = _entries(
-                model.complete("enum", {**context, "schema": schema.features[target]}),
-                cross_sources,
-                structured=True,
-            )
-            views["enum_cascade"]["enums"] = schema.validate(
-                target, [{k: e[k] for k in ("feature", "action")} for e in enum]
-            )
-        except (ValueError, RuntimeError):
-            enum = []
-            decisions.append({"mode": "enum", "outcome": "invalid_or_failed"})
-        feedback = None
-        for attempt in range(max_repairs + 1):
+        def _run_enum():
             try:
-                nl = _entries(
-                    model.complete("cascade", {**context, "audit_feedback": feedback}),
+                entries = _entries(
+                    model.complete("enum", {**context, "schema": schema.features[target]}),
                     cross_sources,
+                    structured=True,
                 )
-                texts = sorted(set(e["text"] for e in nl))
-                audit = model.complete(
-                    "audit", {"target": target, "view": direct_text + texts}
+                validated = schema.validate(
+                    target, [{k: e[k] for k in ("feature", "action")} for e in entries]
                 )
-                if (
-                    type(audit) is not dict
-                    or set(audit) != {"allow", "reason", "inferred_other_domain_facts"}
-                    or type(audit["allow"]) is not bool
-                    or type(audit["reason"]) is not str
-                    or type(audit["inferred_other_domain_facts"]) is not list
-                    or any(
-                        type(x) is not str for x in audit["inferred_other_domain_facts"]
-                    )
-                ):
-                    raise ValueError("audit_response")
-                decisions.append(
-                    {
-                        "mode": "nl",
-                        "attempt": attempt,
-                        "outcome": "accepted" if audit["allow"] else "rejected",
-                    }
-                )
-                if audit["allow"]:
-                    views["audited_nl_cascade"]["cascades"] = texts
-                    break
-                feedback = audit
+                return entries, validated, []
             except (ValueError, RuntimeError):
-                decisions.append(
-                    {"mode": "nl", "attempt": attempt, "outcome": "invalid_or_failed"}
-                )
-                feedback = {
-                    "reason": "Prior response failed validation. Return a valid conservative view."
-                }
-            nl = []
+                return [], [], [{"mode": "enum", "outcome": "invalid_or_failed"}]
+
+        def _run_nl():
+            nl_entries, nl_texts, nl_decisions = [], [], []
+            feedback = None
+            for attempt in range(max_repairs + 1):
+                try:
+                    nl_entries = _entries(
+                        model.complete("cascade", {**context, "audit_feedback": feedback}),
+                        cross_sources,
+                    )
+                    texts = sorted(set(e["text"] for e in nl_entries))
+                    audit = model.complete(
+                        "audit", {"target": target, "view": direct_text + texts}
+                    )
+                    if (
+                        type(audit) is not dict
+                        or set(audit) != {"allow", "reason", "inferred_other_domain_facts"}
+                        or type(audit["allow"]) is not bool
+                        or type(audit["reason"]) is not str
+                        or type(audit["inferred_other_domain_facts"]) is not list
+                        or any(
+                            type(x) is not str for x in audit["inferred_other_domain_facts"]
+                        )
+                    ):
+                        raise ValueError("audit_response")
+                    nl_decisions.append(
+                        {
+                            "mode": "nl",
+                            "attempt": attempt,
+                            "outcome": "accepted" if audit["allow"] else "rejected",
+                        }
+                    )
+                    if audit["allow"]:
+                        nl_texts = texts
+                        break
+                    feedback = audit
+                except (ValueError, RuntimeError):
+                    nl_decisions.append(
+                        {"mode": "nl", "attempt": attempt, "outcome": "invalid_or_failed"}
+                    )
+                    feedback = {
+                        "reason": "Prior response failed validation. Return a valid conservative view."
+                    }
+                nl_entries = []
+            return nl_entries, nl_texts, nl_decisions
+
+        if isinstance(model, ScriptedModel):
+            enum, enum_validated, enum_decisions = _run_enum()
+            nl, nl_texts, nl_decisions = _run_nl()
+        else:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                enum_future = pool.submit(_run_enum)
+                nl_future = pool.submit(_run_nl)
+                enum, enum_validated, enum_decisions = enum_future.result()
+                nl, nl_texts, nl_decisions = nl_future.result()
+
+        views["enum_cascade"]["enums"] = enum_validated
+        views["audited_nl_cascade"]["cascades"] = nl_texts
+        decisions.extend(enum_decisions)
+        decisions.extend(nl_decisions)
     lineage = {}
     for mode, entries in [("direct", direct), ("enum", enum), ("nl", nl)]:
         lineage[mode] = [

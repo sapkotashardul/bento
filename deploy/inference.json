@@ -20,7 +20,7 @@
     "--max-model-len",
     "32768",
     "--max-num-seqs",
-    "1",
+    "8",
     "--gpu-memory-utilization",
     "0.90",
     "--enforce-eager",

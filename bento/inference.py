@@ -99,7 +99,8 @@ class HttpJsonModel:
         prompt = self.prompt_overrides.get(stage) or (self.prompts_dir / f"{stage}.txt").read_text()
         if self.tokenizer is None:
             raise ValueError("live_token_budget_requires_pinned_tokenizer")
-        tokens = self.tokenizer.count(self.tokenizer.chat(prompt, payload))
+        with self.lock:
+            tokens = self.tokenizer.count(self.tokenizer.chat(prompt, payload))
         if tokens + self.max_new_tokens > self.context_limit:
             raise ValueError("prompt_exceeds_context_budget")
         mode = self.output_mode
@@ -121,17 +122,17 @@ class HttpJsonModel:
                 "properties": {
                     "entries": {
                         "type": "array",
-                        "maxItems": 64,
+                        "maxItems": 16,
                         "items": {
                             "type": "object",
                             "required": ["text", "parents"],
                             "additionalProperties": False,
                             "properties": {
-                                "text": {"type": "string", "minLength": 1, "maxLength": 2048},
+                                "text": {"type": "string", "minLength": 1, "maxLength": 512},
                                 "parents": {
                                     "type": "array",
                                     "minItems": 1,
-                                    "maxItems": max(1, len(parents)),
+                                    "maxItems": max(1, min(6, len(parents))),
                                     "items": parent_schema,
                                 },
                             },
@@ -157,7 +158,7 @@ class HttpJsonModel:
                 "properties": {
                     "entries": {
                         "type": "array",
-                        "maxItems": 64,
+                        "maxItems": 16,
                         "items": {
                             "type": "object",
                             "required": ["feature", "action", "parents"],
@@ -168,7 +169,7 @@ class HttpJsonModel:
                                 "parents": {
                                     "type": "array",
                                     "minItems": 1,
-                                    "maxItems": max(1, len(parents)),
+                                    "maxItems": max(1, min(6, len(parents))),
                                     "items": parent_schema,
                                 },
                             },
@@ -204,6 +205,38 @@ class HttpJsonModel:
                         "json_schema": {"name": "bento_rank_order", "strict": True, "schema": schema},
                     }
                 }
+        elif mode == "typed_json" and stage == "attacker":
+            schema = {
+                "type": "object",
+                "required": ["guesses", "confidence"],
+                "additionalProperties": False,
+                "properties": {
+                    "guesses": {
+                        "type": "array",
+                        "maxItems": 5,
+                        "items": {"type": "string", "minLength": 1, "maxLength": 300},
+                    },
+                    "confidence": {
+                        "type": "array",
+                        "maxItems": 5,
+                        "items": {"type": "number"},
+                    },
+                },
+            }
+            decoding = {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "bento_attacker_guesses", "strict": True, "schema": schema},
+                }
+            }
+        # Qwen3 models warn against greedy decoding (temperature=0), which causes
+        # verbatim array-item repetition loops; use seeded low-temp sampling with
+        # flat presence_penalty (avoiding frequency_penalty on repeated JSON keys).
+        sampling = (
+            {"temperature": 0.3, "top_p": 0.8, "seed": 42, "presence_penalty": 0.8}
+            if stage in {"direct", "cascade", "enum", "attacker"}
+            else {"temperature": 0.2, "top_p": 0.8, "seed": 42, "presence_penalty": 0.4}
+        )
         error = None
         for _ in range(self.max_attempts):
             with self.lock:
@@ -225,7 +258,7 @@ class HttpJsonModel:
                             {"role": "system", "content": prompt},
                             {"role": "user", "content": wire_json(payload)},
                         ],
-                        "temperature": 0,
+                        **sampling,
                         "max_tokens": self.max_new_tokens,
                         **decoding,
                     },

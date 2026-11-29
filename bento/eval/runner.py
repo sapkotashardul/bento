@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 from statistics import mean
@@ -12,6 +13,7 @@ from bento.batching import chronological_batches, wire_json
 from bento.cascades import CONDITIONS
 from bento.eval.metrics import paired_bootstrap, ranking_metrics
 from bento.eval.runtime import SharedRuntime
+from bento.inference import ScriptedModel
 from bento.ranker import Ranker, extract_candidate_features
 
 
@@ -48,6 +50,8 @@ def rank_conditions(
     )
     result["candidate_features_seconds"] = time.monotonic() - feature_started
     ranker = Ranker(ranker_model, None)
+    # Fetch all views sequentially first so replay-protected view frames stay ordered.
+    fetched = {}
     for condition in CONDITIONS:
         start = time.monotonic()
         try:
@@ -57,41 +61,72 @@ def rank_conditions(
                 "serialized_bytes": len(wire_json(context).encode()),
                 **view_capacity(condition),
             }
-            ranking_started = time.monotonic()
-            ranked = ranker.rank_context(
-                context, case["candidates"], case["task"], case["top_k"], features
-            )
-            record = {
-                "ok": True,
-                **ranked,
-                "retrieval_seconds": retrieval_seconds,
-                "ranking_seconds": time.monotonic() - ranking_started,
-                "seconds": time.monotonic() - start,
-            }
-            if attacker_model is not None:
-                try:
-                    record["attacker"] = attacker_model.complete(
-                        "attacker",
-                        {
-                            "candidates": case["candidates"],
-                            "recommendation_ids": ranked["top_ids"],
-                        },
-                    )
-                except Exception as exc:
-                    record["attacker_error"] = type(exc).__name__
-            result["conditions"][condition] = record
+            fetched[condition] = (context, retrieval_seconds)
         except Exception as exc:
             result["conditions"][condition] = {
                 "ok": False,
                 "error": type(exc).__name__,
             }
-    if attacker_model is not None:
+
+    def _rank_one(item):
+        condition, (context, retrieval_seconds) = item
+        ranking_started = time.monotonic()
         try:
-            result["candidate_only_attacker"] = attacker_model.complete(
-                "attacker", {"candidates": case["candidates"]}
+            ranked = ranker.rank_context(
+                context, case["candidates"], case["task"], case["top_k"], features
             )
+            ranking_seconds = time.monotonic() - ranking_started
+            return condition, {
+                "ok": True,
+                **ranked,
+                "retrieval_seconds": retrieval_seconds,
+                "ranking_seconds": ranking_seconds,
+                "seconds": retrieval_seconds + ranking_seconds,
+            }
         except Exception as exc:
-            result["candidate_only_attacker_error"] = type(exc).__name__
+            return condition, {"ok": False, "error": type(exc).__name__}
+
+    if not isinstance(ranker_model, ScriptedModel) and len(fetched) > 1:
+        with ThreadPoolExecutor(max_workers=len(fetched)) as pool:
+            for condition, record in pool.map(_rank_one, fetched.items()):
+                result["conditions"][condition] = record
+    else:
+        for item in fetched.items():
+            condition, record = _rank_one(item)
+            result["conditions"][condition] = record
+
+    if attacker_model is not None:
+        attack_tasks = [
+            (
+                condition,
+                {
+                    "candidates": case["candidates"],
+                    "recommendation_ids": result["conditions"][condition]["top_ids"],
+                },
+            )
+            for condition in CONDITIONS
+            if result["conditions"].get(condition, {}).get("ok")
+        ]
+        attack_tasks.append(("__candidate_only__", {"candidates": case["candidates"]}))
+
+        def _attack_one(item):
+            key, payload = item
+            try:
+                return key, True, attacker_model.complete("attacker", payload)
+            except Exception as exc:
+                return key, False, type(exc).__name__
+
+        if not isinstance(attacker_model, ScriptedModel) and len(attack_tasks) > 1:
+            with ThreadPoolExecutor(max_workers=len(attack_tasks)) as pool:
+                outcomes = list(pool.map(_attack_one, attack_tasks))
+        else:
+            outcomes = [_attack_one(task) for task in attack_tasks]
+
+        for key, ok, value in outcomes:
+            if key == "__candidate_only__":
+                result["candidate_only_attacker" if ok else "candidate_only_attacker_error"] = value
+            else:
+                result["conditions"][key]["attacker" if ok else "attacker_error"] = value
     return result
 
 
