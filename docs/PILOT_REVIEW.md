@@ -1,5 +1,7 @@
 # Two-service pilot review
 
+> Historical pre-launch checklist for the five-user pilot. See [README.md](../README.md) and [DEPLOYMENT.md](DEPLOYMENT.md) for the completed live `v12` runs.
+
 This is the local preparation checkpoint, not authorization to launch. No cloud
 resources, API enabling, model-weight downloads, or paid inference are triggered
 by these instructions. Personal project/account/budget settings stay in ignored

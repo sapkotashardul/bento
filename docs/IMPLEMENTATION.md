@@ -1,5 +1,7 @@
 # Bento implementation sequence
 
+> Historical build plan and milestone checklist from local preparation. See [README.md](../README.md) for the completed live `v12` evaluation results.
+
 Continue from the category-audit and storage prototype. Preserve the four primary conditions: Full GUM, direct Food with no cascades, the same direct Food with enum cascades, and the same direct Food with audited NL cascades. Full GUM is a reference, not an assured quality upper bound. Synthetic outcomes and Amazon observed positives answer different questions.
 
 ## Current status

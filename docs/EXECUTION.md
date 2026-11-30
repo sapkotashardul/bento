@@ -1,5 +1,7 @@
 # Execution record — 2026-11-28
 
+> Historical pre-launch milestone log (November 28, 2026). See [README.md](../README.md) for the subsequent completed live `v12` cloud runs and Gemini linkage results.
+
 This branch continues from commit `99474ac`. No live recommendation model, paid API, or GPU instance has run in this execution. All reported model-pipeline results use scripted fixtures.
 
 ## Completed data preparation

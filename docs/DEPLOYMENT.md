@@ -55,19 +55,17 @@ reading a changed copy. The image contains the tokenizer and its independent
 manifest. Bento's CPU Python dependencies use a separate virtual environment
 from the base image's vLLM dependencies.
 
-The intended configuration is one model per H100, 32,768 context tokens, at most
-2,048 generated tokens per attempt, and no multimodal inputs in this text-review
-pilot. Whether this exact model/image fits and serves successfully in confidential
-GPU mode still requires the hardware smoke test. A public warm-up call on each
-service precedes private input processing.
+The deployed configuration runs one model per H100, 32,768 context tokens, at most
+2,048 generated tokens per attempt, and no multimodal inputs (`--limit-mm-per-prompt`).
+A public warm-up call on each service precedes private input processing.
 
-## Local preparation and launch review
+## Local preparation and launch workflow
 
-Two linux/amd64 role images have now been built and inspected locally. The full
-host suite passes 79 tests; the 13 cloud RPC/deployment tests also pass inside the
-Builder image with networking disabled. Image config digests and build logs are
-recorded in the ignored deployment review directory. Registry manifests and live
-hardware validation remain unresolved; these are not deployed images.
+Two `linux/amd64` role images (Builder and Ranker) are built from the pinned base
+manifest in `deploy/base-image.json` and pushed to Artifact Registry by manifest
+digest. The live `v12` evaluation runs used these role-specific images on two Spot
+Intel TDX + H100 Confidential Space VMs, and all provisioned cloud resources were
+deleted and verified clean after the suite completed.
 
 ```bash
 python -m bento.cloud.prepare \
@@ -94,9 +92,8 @@ these digests and the current controller address. Do not execute placeholder
 image references. `controller.py` additionally requires the reviewed plan SHA-256
 on its command line; this technical gate does not substitute for user approval.
 
-Cleanup must check unique run ownership, delete only resources created by that
-run, skip absent resources, and verify remaining VM/disk/registry inventory. The
-generated cleanup commands have not yet been exercised against live resources.
+Cleanup checks unique run ownership, deletes only resources created by that
+run, skips absent resources, and verifies remaining VM/disk/registry inventory.
 Do not relaunch automatically following Spot preemption or a startup failure.
 
 ## Experiment and cost bounds

@@ -55,21 +55,30 @@ We compare four conditions from the same canonical GUM and shared direct `Food` 
 
 ### Key Results from the Paper
 
-**Recommendation quality (`NDCG@5` & full-list `MRR`):** On counterfactuals (`20` pairs, `0` errors), `Audited NL` (`0.729` `NDCG@5`) retains much of the quality of `Full GUM` (`0.754`) while improving over `No Cascade` (`0.650`, `+0.079 [+0.004, +0.161]`) and `Enum` (`0.616`, `+0.113 [+0.025, +0.203]`). Real-world Amazon-80 results (`74/80` complete users) are inconclusive, with all paired 95% CIs crossing zero.
+**Recommendation quality & passive two-history linkage:**
 
-![Recommendation quality on Counterfactual-40 and Amazon Complete-74](docs/figures/fig1_recommendation_quality.png)
+| Condition | Counterfactual-40 `NDCG@5` (`MRR`) | Counterfactual-40 Linkage (`20` pairs) | Amazon Complete-74 `NDCG@5` (`MRR`) | Amazon Linkage (`33` complete pairs) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Candidates only** | — | `50.0%` | — | `58.3%` |
+| **No Cascade** | `0.650` (`0.708`) | `50.0%` | `0.159` (`0.202`) | `57.6%` (`−0.8 pp`) |
+| **Enum Cascade** | `0.616` (`0.696`) | `47.5%`* | `0.167` (`0.197`) | `56.8%` (`−1.5 pp`) |
+| **Audited NL Cascade** | **`0.729`** (`0.792`) | `60.0%` (`+10.0 pp`) | `0.162` (`0.211`) | `56.1%` (`−2.3 pp`) |
+| **Full GUM** *(unrestricted)* | `0.754` (`0.812`) | `60.0%` (`+10.0 pp`) | `0.172` (`0.196`) | `59.1%` (`+0.8 pp`) |
 
-**Empirical output privacy (passive two-history linkage):** On counterfactuals, `Audited NL` and `Full GUM` both yield `60.0%` linkage accuracy vs. `50.0%` with candidates alone (`+10.0 pp`), showing that stripping raw histories from the Ranker does not by itself eliminate output-level linkage. `Enum` yields `47.5%` (including one inverted temporal pair, `cf15`, at `0%`); its `12.5 pp` direct difference vs. `Full GUM` / `Audited NL` has an exact two-sided sign-flip `p = 0.0625` (`Holm p = 0.125`, suggestive). Amazon-80 shows no detectable excess linkage (`−2.3` to `+0.8 pp` over `58.3%` candidates-only on `33` complete pairs).
+- **Counterfactuals (`20` pairs / `40` cases, `0` errors):** `Audited NL` retains much of the quality of `Full GUM` (`0.729` vs. `0.754`) while improving over `No Cascade` (`+0.079 [+0.004, +0.161]`) and `Enum` (`+0.113 [+0.025, +0.203]`), with `1.000` (`0/6` diffs) on irrelevant controls. Yet both `Audited NL` and `Full GUM` yield `60.0%` linkage accuracy vs. `50.0%` with candidates alone, showing that restricting the Ranker's view does not by itself eliminate output-level linkage when an adversary holds two candidate source histories. *`Enum`'s `47.5%` includes one inverted temporal pair (`cf15`, `0%` accuracy); its `12.5 pp` direct difference vs. `Full GUM` / `Audited NL` has an exact two-sided sign-flip `p = 0.0625` (`Holm p = 0.125`, suggestive evidence).
+- **Amazon-80:** Recommendation differences (`74/80` complete users; `6` `Enum` and `1` `Audited NL` failures) and passive linkage deltas (`33` complete pairs; all-returned `54.4%–56.2%`) are small and uncertain, leaving real-world cross-domain benefit and output-leakage reduction inconclusive.
 
-![Empirical output privacy under passive two-history linkage](docs/figures/fig2_empirical_privacy.png)
+**Measured latency, storage scaling, framing, and cover traffic:**
 
-**Elapsed serving & construction durations:** Heavy GUM ingestion (`169.8 s` median) and view construction (`32.2 s`) run offline in Builder. On the unscheduled Amazon-80 serving path, uncached candidate-attribute extraction takes a median of `47.0 s`, ranking `~6.9 s`, and view retrieval `~0.03 s`; in the separate 5-user sequential run with `1s` alternating slots, retrieval medians are `0.59–2.00 s`. (Elapsed request durations are not GPU compute time, and the two runs differ in concurrency and cohort.)
+| Measurement | Scope | Key numbers |
+| :--- | :--- | :--- |
+| **Offline Builder construction** | Amazon-80 (`n=80`, `conc=6`) | Median `169.8 s` memory ingest (`p95 355.7 s`); `32.2 s` view build + write (`p95 103.3 s`) |
+| **Online serving stages** *(elapsed)* | Amazon-80 (`n=80`, `conc=6`, unscheduled) | Median `47.0 s` uncached candidate-attribute extraction; `~6.9 s` ranking; `~0.03 s` view retrieval |
+| **Scheduled retrieval & cover traffic** | Sequential timing run (`n=5`, `conc=1`, `1s` alternating slots) | Condition retrieval medians `0.59–2.00 s`; `96.9%` of slots (`1,507/1,556`, `71.26 / 73.37 GB` store-API I/O) were dummy slots at low utilization |
+| **Storage scaling** | Local non-TEE buffered I/O (`8,192` `4 KB` blocks) | `PathORAMStore` `0.379 ms`/access (`max stash ≤ 4`) vs. `FullScanStore` `61.227 ms` (`~162×` faster), at `~20×` the disk allocation of `DirectPaddedStore` (`675.3` vs. `33.8 MB`) |
+| **Constant-size view frames** | Amazon-80 (`n=80`) | Mean raw JSON `165–4,156 B` → fixed `69,632 B` encrypted frame (`~17×–423×` frame-size expansion; `~92.9 KB` HTTP response body); smaller raw views do not save transfer bytes |
 
-![Offline Builder construction and online serving elapsed durations](docs/figures/fig3_latency_breakdown.png)
-
-**Storage scaling, view framing, and cover traffic:** In the local buffered-I/O microbenchmark at `8,192` logical blocks, `PathORAMStore` takes `0.379 ms`/access vs. `61.227 ms` for `FullScanStore` (`~162×` faster) at `~20×` the disk allocation of `DirectPaddedStore`. Fixed `69,632 B` encrypted frames expand small Amazon views `~17×–423×` (so smaller raw views do not save transfer bytes), while dummy slots accounted for `96.9%` of slots (`71.26 / 73.37 GB` store-API I/O) in the sparse `1s`-scheduled run.
-
-![Storage access scaling, constant-size view framing, and cover-traffic share](docs/figures/fig4_storage_and_traffic.png)
+*(Elapsed model request durations are not GPU compute time; unscheduled Amazon-80 and scheduled sequential runs differ in concurrency and cohort; billed cloud cost was not measured.)*
 
 ---
 
