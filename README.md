@@ -1,145 +1,105 @@
 # Bento
 
-Bento lets an app rank items using the part of a user's profile it has permission to use. The **Builder** turns observations into a general user model (GUM) and prepares a smaller view for each supported task. The **Ranker** reads the authorized view and returns an ordered list of item IDs. The experiments in this repository use a Food view.
+**Bento** is a privacy-preserving personalization system that lets third-party applications use relevant cross-domain context from a user's General User Model (GUM) without giving the ranking service access to the user's full profile or exposing storage access patterns to the cloud host.
 
-## Follow one observation through the system
+Instead of keeping one monolithic profile and filtering at query time, Bento splits the system across two physically separated Confidential GPU enclaves:
+- A stateful **Builder TEE** ingests chronological user observations into a shared canonical GUM, derives task-specific **domain views** (here, `Food`), encrypts each `(user, view)` record under its own key, and stores them inside a **shared multi-user Path ORAM** tree on untrusted disk.
+- A stateless **Ranker TEE** verifies an application's capability grant, fetches only the single authorized view over a fixed-size encrypted frame (`69,632 B`), ranks up to 20 candidate items, and returns only the top-$k$ item IDs.
 
-One of the benchmark cases describes a person whose hand injury makes tight caps painful. An example of a Food preference the Builder could derive is “prefer easy-open packaging.” Follow that example through the system.
-
-| Step | What happens | Start here |
-| --- | --- | --- |
-| 1. Build the GUM | The Builder ingests a user's observations in time order. The model proposes facts, retrieves related earlier facts with BM25, and revises the user's memory. Each proposition keeps its supporting observation IDs. | [Builder.ingest](bento/builder.py) → [Memory.update](bento/gum.py) |
-| 2. Construct the Food view | Direct Food preferences are shared across the three partitioned conditions. An off-domain fact can contribute nothing, a validated pair such as `package.easy_open` and `PREFER`, or a rewritten sentence that passes the auditor. | [construct_views](bento/cascades.py) · [allowed Food features](schemas/food-v1.json) |
-| 3. Write the view | The Builder pads and encrypts the records with a key for each user and view. Path ORAM writes the encrypted blocks to an external store. | [PrivateViewStore](bento/views.py) → [PathORAMStore](bento/storage.py) |
-| 4. Answer the app | The app sends candidates. The Builder checks the grant and returns the authorized view to the Ranker. The Ranker orders the candidates and the public API returns the top item IDs. | [HTTP endpoints](bento/services.py) → [Builder.fetch](bento/builder.py) → [Ranker.rank_context](bento/ranker.py) |
-
-The intended deployment puts the Builder and Ranker in separate confidential services. The deployment guide shows which service holds the store keys, which data crosses between them, and where attestation happens. [Deployment architecture](docs/DEPLOYMENT.md)
-
-## Find an experiment
-
-| If you want to… | Read or run |
-| --- | --- |
-| See the instructions given to the models | [Prompt guide](prompts/README.md), grouped by GUM construction, view construction, ranking, and evaluation. |
-| Rebuild the Amazon benchmark | [Data protocol](docs/DATA.md) → [audit Health and Household histories](bento/eval/audit_category.py) → [prepare matched Grocery candidates](bento/eval/prepare_candidates.py) → [validate inputs and labels](bento/eval/validate_data.py). |
-| Understand the counterfactuals | [counterfactuals.py](bento/eval/counterfactuals.py). `specifications()` contains the authored pairs. `build()` gives both sides the same task and the same 20 candidates in the same order, changing one observation. |
-| Compare recommendation quality | [runner.py](bento/eval/runner.py) runs Full GUM, No Cascade, Enum Cascade, and Audited NL Cascade. `score()` joins rankings with held-out labels. [metrics.py](bento/eval/metrics.py) computes NDCG@5, Hit@5, and MRR. Full GUM is an experiment-only reference. |
-| Follow a deployed run or measure storage costs | [Cloud controller](bento/cloud/controller.py) · [research services](bento/eval/research_services.py) · [storage benchmark](bento/eval/storage_bench.py) · [measurement guide](docs/MEASUREMENTS.md). |
-
-**Try the counterfactuals first.** From the repository root, run this with Python 3.12. Choose a fresh output directory. This step uses only the standard library and runs without a GPU, credentials, or dataset download.
-
-```bash
-python3.12 -m bento.eval.counterfactuals --out data/counterfactual-demo
+```mermaid
+flowchart LR
+    U[User observations] -->|chronological batches| B["Builder TEE<br/>GUM · Cascades · Keys · ORAM client"]
+    B <-->|"fixed-budget Path ORAM<br/>(shared multi-user tree)"| D[(Untrusted Cloud Disk)]
+    A[Third-party App] -->|grant + 20 candidates| R["Ranker TEE<br/>stateless · 1 view only"]
+    R <-->|"mutually attested RPC<br/>69,632 B encrypted view frame"| B
+    R -->|top-k item IDs| A
 ```
 
-Open `data/counterfactual-demo/model_inputs.json` and compare `cf03a` with `cf03b`, the hand-injury pair. Then look up those IDs in `private/labels.json` under the same output directory to see which items the evaluator favors. The generator writes 20 pairs (40 cases) and a `manifest.json` listing the pairs and input hash. Eight pairs test useful transfer, six change an irrelevant fact, and six change how a situation evolves over time. [Pair consistency tests](tests/test_counterfactuals.py)
+*Repository scope:* Git tracks all system code, prompts, schemas, deployment configs, counterfactual generator, and tests. Raw Amazon reviews, frozen model inputs, evaluator labels, and cloud run artifacts live locally under ignored `data/` and `results/` directories.
 
-**Where the paper runs live.** Git tracks the preparation, ranking, and scoring code. The local workspace keeps generated inputs under `data/` and run outputs under `results/`. The Amazon and counterfactual runs are in `results/main-amazon-eval-v12/` and `results/main-counterfactual-v12/`. The [Gemini linkage study](bento/eval/linkage/README.md) explains how to prepare matched histories, score saved responses, and compare Enum with Full GUM and Audited NL. Its private run files live under the ignored `results/linkage-gemini-v1/` directory.
+---
 
-<details>
-<summary>Full module index</summary>
+## Follow the Paper in the Code
 
-| Path | Description |
-| :--- | :--- |
-| `bento/storage.py` | Disk-backed `PathORAMStore` (fixed-budget batches, per-bucket AEAD with generation counters, encrypted checkpoints) plus `DirectPaddedStore` and `FullScanStore` baselines. |
-| `bento/protocol.py` | Fixed `4096`-byte `AES-GCM` framing (`FrameCodec`) with sequence-number replay protection, and HMAC capability grants (`GrantAuthority`). |
-| `bento/scheduling.py` | Clock-driven real/dummy storage slots and fixed-size encrypted mailboxes. |
-| `bento/transport.py`, `config/transport-v2.json`, `bento/ingress.py`, `bento/multipart.py` | Fixed slots, lossless multipart uploads, retained pending sources and asynchronous acknowledgements. |
-| `bento/schema.py` | Deterministic allowlist validator (`FeatureSchema`) for structured enum cascades. |
-| `bento/gum.py`, `bento/retrieval.py` | Evidence-linked propose/retrieve/revise memory, BM25 revision lookup, temporal validity and optional recency weights. |
-| `bento/batching.py`, `prompts/` | Pinned tokenizer, chronological micro-batches, and bounded model prompts. |
-| `bento/cascades.py`, `schemas/food-v1.json` | Shared direct NL preferences and alternative enum/audited-NL cascades. |
-| `bento/views.py` | Fixed-capacity, independently encrypted views above the ORAM tree. |
-| `bento/builder.py`, `bento/ranker.py`, `bento/services.py` | Separate service interfaces, authorized view fetch, and validated ID-only ranking responses. |
-| `bento/attestation.py`, `bento/channel_setup.py` | Attestation verifier and profile-bound channel creation; production registration and hardware verification remain pending. |
-| `bento/cloud/`, `deploy/`, `docs/DEPLOYMENT.md` | Attested research RPC, hash-pinned model loading, separate workload images, local controller and review-only cloud command generation. |
-| `schema.dev.json` | Initial development feature vocabulary fixture. |
-| `bento/eval/audit_amazon.py` | Streaming review audit and chronological cutoff selection for Amazon Reviews 2023. |
-| `bento/eval/audit_category.py` | DuckDB-backed full-category overlap and history-depth audit (used for `Health_and_Household`). |
-| `bento/eval/prepare_candidates.py` | Samples 19 comparable unobserved alternatives per user using exact leaf categories and pre-cutoff rating/popularity buckets. |
-| `bento/eval/validate_data.py` | Structural integrity checks on frozen benchmark inputs and label separation. |
-| `bento/eval/metrics.py` | Permutation validation, `NDCG@5`, `Hit@5`, `MRR`, and user-paired bootstrap confidence intervals. |
-| `bento/eval/storage_bench.py` | Local microbenchmark comparing `DirectPaddedStore`, `FullScanStore`, and `PathORAMStore`. |
-| `bento/eval/pilot_plan.py` | Validates local pilot configuration (`pilot.json`) and computes call/budget bounds. |
-| `docs/DATA.md` | Amazon Reviews 2023 dataset construction protocol and audit statistics. |
-| `docs/IMPLEMENTATION.md` | Ordered implementation and deployment plan. |
-| `docs/EXECUTION.md` | Completed runs, frozen inputs, current limitations and next execution gates. |
-| `docs/TRANSPORT.md`, `bento/eval/audit_transport.py` | Padding rationale, development-only capacity audit and local transport scope. |
-| `bento/eval/runner.py`, `bento/eval/counterfactuals.py` | Label-separated four-condition execution, scoring and 20 authored profile pairs. |
-| `bento/eval/research_services.py`, `bento/eval/service_replay.py` | Isolated four-condition research services and a two-process fixture replay; no public Full GUM route. |
-| `docs/PILOT_REVIEW.md` | Research data flow, per-service call budgets and remaining launch gates. |
-| `bento/eval/runtime.py` | One shared multiuser ORAM tree for sequential experiment replay, retaining independent per-user/per-view keys. |
-| `tests/` | Unit tests for storage, framing, grants, enum validation, cutoffs, and metrics. |
+Use one benchmark case (`cf03`, a user whose hand injury makes tight bottle caps painful) to trace how an off-domain observation flows through the codebase:
 
-</details>
+| Paper component | What happens | Where to look |
+| :--- | :--- | :--- |
+| **1. GUM memory** | Observations are micro-batched chronologically (up to 8 reviews / 4,096 tokens). The model proposes evidence-linked facts, retrieves related prior propositions via BM25, and revises or supersedes stale state. | [`bento/builder.py`](bento/builder.py) → [`bento/gum.py`](bento/gum.py), [`bento/retrieval.py`](bento/retrieval.py), [`bento/batching.py`](bento/batching.py), [`prompts/propose.txt`](prompts/propose.txt), [`prompts/revise.txt`](prompts/revise.txt) |
+| **2. Cross-domain cascades** | Direct `Food` preferences are extracted once and shared across partitioned conditions. Off-domain facts add nothing (`No Cascade`), validated `(feature, action)` pairs like `(package.easy_open, PREFER)` (`Enum Cascade`), or rewritten target-domain sentences screened by an in-enclave Auditor LLM (`Audited NL Cascade`). | [`bento/cascades.py`](bento/cascades.py), [`bento/schema.py`](bento/schema.py), [`schemas/food-v1.json`](schemas/food-v1.json), [`prompts/README.md`](prompts/README.md) |
+| **3. Shared Path ORAM & views** | Canonical memory, private lineage, and app views are padded to fixed capacity, encrypted per `(user, view)` with AES-GCM-256 + version/chunk AAD, and multiplexed across users in one disk-backed Path ORAM tree (`Z=5`, `4 KB` blocks) with fixed access budgets and an optional alternating read/write clock. | [`bento/views.py`](bento/views.py) → [`bento/storage.py`](bento/storage.py), [`bento/scheduling.py`](bento/scheduling.py), [`bento/protocol.py`](bento/protocol.py) |
+| **4. Isolated serving** | The Ranker checks the app's HMAC capability grant, requests only the authorized view, ranks the 20 candidates using extracted candidate attributes (deterministically demoting `RANK_LAST` matches in code), and returns only item IDs. | [`bento/services.py`](bento/services.py), [`bento/ranker.py`](bento/ranker.py), [`prompts/features.txt`](prompts/features.txt), [`prompts/rank.txt`](prompts/rank.txt) |
 
-## Quick Start
+---
 
-All unit tests run locally without external data, GPUs, or cloud credentials:
+## How the Confidential GPU TEE Was Set Up
+
+Several pieces of the paper's cloud deployment happen at the GCP Confidential Space and container layer and are easy to miss if you only browse Python modules. The full recipe lives in [`deploy/`](deploy/), [`bento/cloud/launch_plan.py`](bento/cloud/launch_plan.py), [`bento/cloud/workload.py`](bento/cloud/workload.py), and [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md):
+
+- **Two isolated Confidential Space VMs:** Builder (`10.224.0.2`) and Ranker (`10.224.0.3`) ran on separate GCP Spot `a3-highgpu-1g` instances (Intel TDX + NVIDIA H100 Confidential Computing, `confidential-space-261100` image, Secure Boot) inside a dedicated custom VPC (`10.224.0.0/28`). Each VM had its own IAM service account and its own digest-pinned container image; firewall rules allowed port `8080` only from the local controller IP and between the two VMs.
+- **Locked-down container launch policy:** [`deploy/Dockerfile`](deploy/Dockerfile) sets Confidential Space labels (`allow_cmd_override="false"`, `allow_env_override=""`, `log_redirect="never"`, `monitoring_memory_allow="never"`), disables Hugging Face / vLLM telemetry, and pins the `vllm/vllm-openai` base image by manifest digest ([`deploy/base-image.json`](deploy/base-image.json)).
+- **Hash-verified model weights inside encrypted RAM (`tmpfs`):** Neither container bakes in weights. After attestation passes, each VM downloads `Qwen/Qwen3-VL-30B-A3B-Instruct` (`62.15 GB`, every file's size and SHA-256 pinned in [`deploy/model-lock.json`](deploy/model-lock.json)) into a **`100 GiB` guest-RAM `tmpfs`** mounted at `/run/bento` with swap disabled—so vLLM never reads verified weights back from untrusted disk. vLLM binds strictly to loopback (`127.0.0.1:8000`) behind a random in-VM bearer token, using `xgrammar` structured JSON outputs with prefix caching and request logging disabled ([`deploy/inference.json`](deploy/inference.json)).
+- **Three-way attested handshake before data release:** Before sending any user data, the local controller (`bento/cloud/controller.py`) challenges both VMs with fresh nonces and ephemeral X25519 keys, verifies their Google-signed Confidential Space tokens (TDX, Secure Boot, H100 CC mode, image digest, service account, zone, non-debug policy), and authenticates itself using an Ed25519 key whose public key is baked into the images. Builder and Ranker then mutually attest each other directly over AES-GCM replay-protected RPC (`bento/cloud/rpc.py`) before transferring `69,632 B` encrypted padded view frames.
+- **What stayed outside the evaluated prototype:** All live cloud runs used Confidential VMs (no separate non-TEE GPU latency baseline), billed invoices were not collected, outer research RPC envelopes are unpaced, and whole-checkpoint rollback protection and continuous device cover-traffic daemons remain separate engineering work.
+
+---
+
+## How the Benchmarks and Experiments Were Run
+
+We compare four conditions from the same canonical GUM and shared direct `Food` preferences: `No Cascade`, `Enum Cascade`, `Audited NL Cascade`, and an experiment-only unrestricted-context baseline (`Full GUM`).
+
+1. **Controlled Counterfactuals (`20` pairs / `40` cases, [`bento/eval/counterfactuals.py`](bento/eval/counterfactuals.py)):** Authored pairs covering `8` useful cross-domain transfers, `6` irrelevant private controls, and `6` temporal corrections/expirations. Within each pair, direct `Food` preferences, task, and the 20 candidates are identical while a single source observation changes.
+2. **Amazon Reviews 2023 (`80` eval users, [`docs/DATA.md`](docs/DATA.md)):** Full-category DuckDB audit (`Health_and_Household` → `Grocery_and_Gourmet_Food`, [`audit_category.py`](bento/eval/audit_category.py)) retaining complete verified pre-cutoff source histories (`>=10` substantive reviews, `<=40` total), paired with `19` unobserved alternatives from the exact same leaf category and pre-cutoff rating/popularity bucket ([`prepare_candidates.py`](bento/eval/prepare_candidates.py)) to freeze `hh-depth10-v1`.
+3. **Passive Two-History Linkage Evaluation ([`bento/eval/linkage/`](bento/eval/linkage/README.md)):** Tests whether released top-5 rankings help an app holding two externally available source histories link the user to the right history, compared against a candidates-only baseline (`gemini-3.8-flash`, `LOW` thinking, both A/B orders averaged, `40/40` explicit positive controls).
+4. **Latency, Storage Scaling, and Traffic Overheads ([`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md)):** Cloud telemetry from the 80-user unscheduled run (`concurrency=6`), a separate 5-user sequential run with `1s` alternating read/write ORAM slots (`concurrency=1`), and local non-TEE buffered-I/O scaling across `16–8,192` blocks ([`storage_bench.py`](bento/eval/storage_bench.py)).
+
+### Key Results from the Paper
+
+**Recommendation quality (`NDCG@5` & full-list `MRR`):** On counterfactuals (`20` pairs, `0` errors), `Audited NL` (`0.729` `NDCG@5`) retains much of the quality of `Full GUM` (`0.754`) while improving over `No Cascade` (`0.650`, `+0.079 [+0.004, +0.161]`) and `Enum` (`0.616`, `+0.113 [+0.025, +0.203]`). Real-world Amazon-80 results (`74/80` complete users) are inconclusive, with all paired 95% CIs crossing zero.
+
+![Recommendation quality on Counterfactual-40 and Amazon Complete-74](docs/figures/fig1_recommendation_quality.png)
+
+**Empirical output privacy (passive two-history linkage):** On counterfactuals, `Audited NL` and `Full GUM` both yield `60.0%` linkage accuracy vs. `50.0%` with candidates alone (`+10.0 pp`), showing that stripping raw histories from the Ranker does not by itself eliminate output-level linkage. `Enum` yields `47.5%` (including one inverted temporal pair, `cf15`, at `0%`); its `12.5 pp` direct difference vs. `Full GUM` / `Audited NL` has an exact two-sided sign-flip `p = 0.0625` (`Holm p = 0.125`, suggestive). Amazon-80 shows no detectable excess linkage (`−2.3` to `+0.8 pp` over `58.3%` candidates-only on `33` complete pairs).
+
+![Empirical output privacy under passive two-history linkage](docs/figures/fig2_empirical_privacy.png)
+
+**Elapsed serving & construction durations:** Heavy GUM ingestion (`169.8 s` median) and view construction (`32.2 s`) run offline in Builder. On the unscheduled Amazon-80 serving path, uncached candidate-attribute extraction takes a median of `47.0 s`, ranking `~6.9 s`, and view retrieval `~0.03 s`; in the separate 5-user sequential run with `1s` alternating slots, retrieval medians are `0.59–2.00 s`. (Elapsed request durations are not GPU compute time, and the two runs differ in concurrency and cohort.)
+
+![Offline Builder construction and online serving elapsed durations](docs/figures/fig3_latency_breakdown.png)
+
+**Storage scaling, view framing, and cover traffic:** In the local buffered-I/O microbenchmark at `8,192` logical blocks, `PathORAMStore` takes `0.379 ms`/access vs. `61.227 ms` for `FullScanStore` (`~162×` faster) at `~20×` the disk allocation of `DirectPaddedStore`. Fixed `69,632 B` encrypted frames expand small Amazon views `~17×–423×` (so smaller raw views do not save transfer bytes), while dummy slots accounted for `96.9%` of slots (`71.26 / 73.37 GB` store-API I/O) in the sparse `1s`-scheduled run.
+
+![Storage access scaling, constant-size view framing, and cover-traffic share](docs/figures/fig4_storage_and_traffic.png)
+
+---
+
+## Run Locally Without a GPU
+
+Everything below runs on a laptop with no cloud credentials, GPU, or dataset downloads:
 
 ```bash
+# 1. Inspect the 20 counterfactual pairs (stdlib only — compare cf03a vs cf03b)
+python3.12 -m bento.eval.counterfactuals --out data/counterfactual-demo
+
+# 2. Set up environment and run the local test suite
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.lock.txt
 .venv/bin/python -m pip install -e ".[audit,tokens,attestation,linkage,test]"
 .venv/bin/python -m pytest -q
-```
 
-## Benchmarks & Data Preparation
-
-See [docs/DATA.md](docs/DATA.md) for the Amazon Reviews 2023 preparation methodology and funnel counts. All preparation commands support `--source`, `--data-dir`, and `--results-dir` so new categories write to separate directories without overwriting existing frozen splits.
-
-```bash
-# Local storage scaling benchmark (Direct vs. Full Scan vs. Path ORAM)
+# 3. Reproduce the local ORAM scaling microbenchmark (Direct vs FullScan vs Path ORAM)
 .venv/bin/python -m bento.eval.storage_bench
-
-# Full-category DuckDB audit (Health_and_Household -> Grocery_and_Gourmet_Food)
-.venv/bin/python -m bento.eval.audit_category \
-  --cache data/cache \
-  --out results/health-household-audit
-
-# Prepare and validate 20-item comparable candidates from an audit DuckDB
-.venv/bin/python -m bento.eval.prepare_candidates \
-  --source Health_and_Household \
-  --duckdb results/health-household-audit/audit.duckdb \
-  --exclude-users results/health-household-audit/development_exclusions.json \
-  --data-dir data/health_household \
-  --results-dir results/health_household
-.venv/bin/python -m bento.eval.validate_data \
-  --data-dir data/health_household \
-  --results-dir results/health_household
 ```
 
-## Current Implementation Boundaries
+To rebuild the Amazon Reviews 2023 benchmark from raw category files, see [`docs/DATA.md`](docs/DATA.md) (`audit_category.py` → `prepare_candidates.py` → `validate_data.py`).
 
-Implemented and locally tested: encrypted view storage above Path ORAM, framing and grants, batched GUM updating, both cascade mechanisms, Builder/Ranker HTTP interfaces, data preparation, label-separated evaluation and bounded inference clients. A five-user scripted run exercised complete histories and all four conditions. It is a pipeline check, not a recommendation result.
+---
 
-The local replay now uses one shared ORAM tree across its users. Optional clock-driven storage alternates fixed-budget read and write slots, including dummy accesses when idle. The local HTTP integration supports paced 16 KiB upload slots, queued 4 KiB acknowledgements, and 68 KiB view responses. Large uploads span several slots and reach Builder only after complete verified reassembly. The client retains accepted sources until a commit acknowledgement. Model work happens in a separate worker, with no synchronous `/ingest` bypass in padded-upload mode. See [TRANSPORT.md](docs/TRANSPORT.md) for capacity evidence and limitations.
+## Detailed Documentation
 
-The four-condition runner also supports a dedicated research Builder and Ranker. It preserves chronological batching and one final view refresh, extracts candidate features once, and returns results to the controller without writing plaintext experiment reports on Builder disk. Research routes require separate credentials and are absent from the public app factories. See [PILOT_REVIEW.md](docs/PILOT_REVIEW.md) for a local fixture replay and the distinction from paced device uploads.
-
-The cloud research wrapper now verifies both service attestations before configuration, authenticates the controller using an image-pinned public key, and mutually attests Builder/Ranker peer channels. Replay-protected encrypted RPC wraps the isolated research factories. Model files are hash-checked in trusted-memory scratch space before loading. Signed-fixture tests cover the complete connection and research flow; they do not demonstrate a TEE. See [DEPLOYMENT.md](docs/DEPLOYMENT.md) for image preparation and launch boundaries.
-
-The tracked [execution record](docs/EXECUTION.md) documents the November 28 fixture runs and their launch gates. The subsequent Amazon and counterfactual run reports are stored locally under the paths above. The public interface still needs production device registration and reconnect handling. Research control traffic and view and ranking requests are request-driven.
-
-Deployment requires two separate confidential services, fresh CPU/GPU attestation bound to channel keys before secret release, approved software/model identities, bounded resource lifetimes, and verified cleanup. Local tests do not demonstrate these deployment properties. The storage clock controls slot release times and access counts; it does not make individual disk operations constant-time or hide CPU/GPU activity, IP addresses, or session boundaries. Deadline/queue failures are explicit observable failure events. Confidential-computing side channels and inference from returned rankings need separate scope statements.
-
-Keep personal accounts, cloud projects, budget approvals, and dated price quotes in ignored `pilot.json` and `LOCAL_RUNBOOK.md`. A budget estimate or alert is not an enforced spending limit.
-
-- `PathORAMStore` encrypts buckets under one store-wide key; `PrivateViewStore` adds independent per-user/per-view AEAD keys and binds chunk identity and version. Keys and ORAM client state must reside within Builder's trusted boundary in deployment.
-- `PathORAMStore.checkpoint()` authenticates snapshot integrity, but preventing whole-checkpoint rollback requires an external freshness anchor.
-- The enum validator restricts the cross-domain payload vocabulary. It does not prove that combinations, direct NL preferences, or ranking outputs reveal nothing about health. The NL auditor is empirical.
-- Both public services are generic interfaces, but the frozen evaluation currently uses a Food target. This is not a comprehensive validated catalog of every application domain.
-
-## Configuration
-
-Raw datasets, frozen model inputs, evaluator labels, benchmark outputs, and local run configs (`pilot.json`) are excluded from Git via `.gitignore`. Copy `pilot.example.json` to `pilot.json` and run `.venv/bin/python -m bento.eval.pilot_plan` to check local pilot limits before deploying cloud resources.
-
-## References
-
-- Stefanov et al., *Path ORAM: An Extremely Simple Oblivious RAM Protocol*, ACM CCS 2013 ([ePrint 2013/280](https://eprint.iacr.org/2013/280)).
-- Shaikh et al., *Creating General User Models from Computer Use*, ACM UIST 2025 ([arXiv:2505.10831](https://arxiv.org/abs/2505.10831)).
-- Kaviani et al., *Opal: Private Memory for Personal AI*, 2026 ([arXiv:2604.02522](https://arxiv.org/abs/2604.02522)).
-- Hou et al., *Amazon Reviews 2023* ([dataset site](https://amazon-reviews-2023.github.io/)).
-
-## Overhead reporting
-
-See [MEASUREMENTS.md](docs/MEASUREMENTS.md) for startup, inference, storage, communication, and cost accounting; local reproduction; and measurement limits. The cloud controller and local service replay emit `overheads.json` and `OVERHEADS.md`. New instrumentation requires rebuilding images before deployment.
+- [`prompts/README.md`](prompts/README.md) — Every prompt used for GUM updates, cascades, auditing, ranking, and linkage.
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — Attestation protocol, `tmpfs` weight verification, container build, and launch commands.
+- [`docs/DATA.md`](docs/DATA.md) — Amazon Reviews 2023 filtering funnel and matched-candidate construction.
+- [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md) — Overhead accounting (`overheads.json` / `OVERHEADS.md`) and measurement boundaries.
+- [`bento/eval/linkage/README.md`](bento/eval/linkage/README.md) — Frozen two-history linkage protocol, controls, and paired-contrast scripts.
+- [`docs/TRANSPORT.md`](docs/TRANSPORT.md) & [`docs/CHANNEL_SETUP.md`](docs/CHANNEL_SETUP.md) — Paced fixed-size upload slots, multipart reassembly, and attested channel binding.

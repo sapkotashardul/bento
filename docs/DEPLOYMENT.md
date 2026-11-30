@@ -1,9 +1,6 @@
 # Attested research deployment
 
-This package prepares the five-user development pilot. It does not provision
-resources, grant cloud permissions, or run inference when imported or prepared.
-The two services share users; there is not one TEE per user. Personal project,
-budget and dated quotes belong in ignored local configuration.
+This document describes Bento's two-VM Confidential Space deployment architecture used for the live Intel TDX + NVIDIA H100 Confidential Computing runs (`v12`: 5-user dev pilot, 80-user Amazon evaluation, 40-case counterfactual suite, and 5-user sequential scheduled-ORAM run). Importing or preparing this package locally does not provision resources, grant cloud permissions, or run inference. The two services share users; there is not one TEE per user. Personal project IDs, budgets, and dated quotes remain in ignored local configuration.
 
 ## What runs where
 
