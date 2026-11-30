@@ -25,7 +25,7 @@ The intended deployment puts the Builder and Ranker in separate confidential ser
 | Compare recommendation quality | [runner.py](bento/eval/runner.py) runs Full GUM, No Cascade, Enum Cascade, and Audited NL Cascade. `score()` joins rankings with held-out labels. [metrics.py](bento/eval/metrics.py) computes NDCG@5, Hit@5, and MRR. Full GUM is an experiment-only reference. |
 | Follow a deployed run or measure storage costs | [Cloud controller](bento/cloud/controller.py) · [research services](bento/eval/research_services.py) · [storage benchmark](bento/eval/storage_bench.py) · [measurement guide](docs/MEASUREMENTS.md). |
 
-**Try the counterfactuals first.** From a checkout of the implementation branch, run this with Python 3.12. Choose a fresh output directory. This step uses only the standard library and runs without a GPU, credentials, or dataset download.
+**Try the counterfactuals first.** From the repository root, run this with Python 3.12. Choose a fresh output directory. This step uses only the standard library and runs without a GPU, credentials, or dataset download.
 
 ```bash
 python3.12 -m bento.eval.counterfactuals --out data/counterfactual-demo
@@ -33,7 +33,7 @@ python3.12 -m bento.eval.counterfactuals --out data/counterfactual-demo
 
 Open `data/counterfactual-demo/model_inputs.json` and compare `cf03a` with `cf03b`, the hand-injury pair. Then look up those IDs in `private/labels.json` under the same output directory to see which items the evaluator favors. The generator writes 20 pairs (40 cases) and a `manifest.json` listing the pairs and input hash. Eight pairs test useful transfer, six change an irrelevant fact, and six change how a situation evolves over time. [Pair consistency tests](tests/test_counterfactuals.py)
 
-**Where the paper runs live.** Git tracks the preparation, ranking, and scoring code. The local workspace keeps generated inputs under `data/` and run outputs under `results/`. The Amazon and counterfactual runs are in `results/main-amazon-eval-v12/` and `results/main-counterfactual-v12/`. The later Gemini history-linkage study, including its preparation and scoring scripts, currently lives under the ignored `results/linkage-gemini-v1/` directory. A fresh clone includes the original in-run attacker.
+**Where the paper runs live.** Git tracks the preparation, ranking, and scoring code. The local workspace keeps generated inputs under `data/` and run outputs under `results/`. The Amazon and counterfactual runs are in `results/main-amazon-eval-v12/` and `results/main-counterfactual-v12/`. The [Gemini linkage study](bento/eval/linkage/README.md) explains how to prepare matched histories, score saved responses, and compare Enum with Full GUM and Audited NL. Its private run files live under the ignored `results/linkage-gemini-v1/` directory.
 
 <details>
 <summary>Full module index</summary>
@@ -79,7 +79,7 @@ All unit tests run locally without external data, GPUs, or cloud credentials:
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.lock.txt
-.venv/bin/python -m pip install -e ".[audit,tokens,attestation,test]"
+.venv/bin/python -m pip install -e ".[audit,tokens,attestation,linkage,test]"
 .venv/bin/python -m pytest -q
 ```
 

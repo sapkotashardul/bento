@@ -20,7 +20,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.lock.txt
       - run: python -m pip install -r requirements.lock.txt
-      - run: python -m pip install -e ".[audit,tokens,attestation,test]"
+      - run: python -m pip install -e ".[audit,tokens,attestation,linkage,test]"
       - run: python -m pytest -q
       - name: Check the public-data CLI without downloading data
         run: |
